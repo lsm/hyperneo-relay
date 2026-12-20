@@ -8,13 +8,16 @@ endpoints. Pairing and sessions use Noise, so the relay never sees plaintext.
 |---|---|
 | [`spec/protocol-v0.md`](spec/protocol-v0.md) | Protocol v0 specification |
 | [`vectors/`](vectors) | Test vectors with synthetic keys |
-| [`typescript/`](typescript) | TypeScript SDK, published to npm as [`hyperneo-relay`](https://www.npmjs.com/package/hyperneo-relay) |
+| [`typescript/`](typescript) | TypeScript SDK (`hyperneo-relay`), attached to each GitHub release as a built tarball |
 | [`swift/`](swift) and [`Package.swift`](Package.swift) | Swift SDK (`RelaySDK`); links from iOS 17 and macOS 14, relays on iOS 26 and macOS 26 |
 
 ## Install
 
+The TypeScript SDK is not on npm. Install the tarball attached to the release,
+which includes the built Noise Wasm:
+
 ```sh
-npm install hyperneo-relay
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.2.0/hyperneo-relay-0.2.0.tgz
 ```
 
 ```swift
@@ -27,7 +30,9 @@ published specification and may change before 1.0.
 
 ## Development
 
-CI builds both SDKs and runs their vector and unit tests. See
+CI builds both SDKs and runs their vector and unit tests. For a release, tag
+`main`, run `npm pack` in `typescript/` after `npm run build:wasm` and
+`npm run build`, and attach the tarball to the GitHub release. See
 [`typescript/README.md`](typescript/README.md) and
 [`swift/README.md`](swift/README.md) for build steps.
 
