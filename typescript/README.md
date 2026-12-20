@@ -3,9 +3,15 @@
 TypeScript SDK for the HyperNeo end-to-end encrypted relay protocol. It needs
 Node 26.13.1 or newer.
 
+It is not published to npm. Each GitHub release carries the built package,
+including the Noise Wasm:
+
 ```sh
-npm install hyperneo-relay
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.2.0/hyperneo-relay-0.2.0.tgz
 ```
+
+In `package.json` that is
+`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.2.0/hyperneo-relay-0.2.0.tgz"`.
 
 ```ts
 import { beginPair, replyPair, RelayListStore, connectNode } from "hyperneo-relay";
