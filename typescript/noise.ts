@@ -11,7 +11,7 @@ async function load(): Promise<Factory> {
   const asset = (name: string) => new URL(`./.build/${name}`, import.meta.url);
   await import(asset("wasm_exec.js").href);
   const runtime = globalThis as typeof globalThis & {
-    Go: new () => { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> };
+    Go: new () => { importObject: Parameters<typeof WebAssembly.instantiate>[1]; run(instance: WebAssembly.Instance): Promise<void> };
     registerRelayNoise?: (factory: Factory) => void;
   };
   const go = new runtime.Go();

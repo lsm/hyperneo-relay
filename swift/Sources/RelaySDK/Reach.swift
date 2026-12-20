@@ -1,17 +1,35 @@
 import Foundation
 import Network
-import Synchronization
 
 private let handshakeTimeout = Duration.seconds(10)
 private let responseTimeout = Duration.seconds(30)
 private let maxSends = 3
 
-/// How the SDK keeps time and dials. Tests replace these with a controlled clock, loopback nodes and throwaway roots.
-struct RelayDialing: Sendable {
+/// How the SDK keeps time and reaches nodes and the core. Tests replace the clock. Apps use the default. A test relay on loopback can set
+/// `nodeURL` and trust its own certificate with `init(trusting:)`; never do either in a release build.
+public struct RelayDialing: Sendable {
     var clock: any Clock<Duration> = ContinuousClock()
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
-    var nodeURL: @Sendable (RelayNode) -> URL? = { URL(string: "wss://\($0.host):\($0.port)/v1/connect") }
+    public var nodeURL: @Sendable (RelayNode) -> URL? = { URL(string: "wss://\($0.host):\($0.port)/v1/connect") }
     var configureTLS: @Sendable (sec_protocol_options_t) -> Void = { _ in }
+
+    public init() {}
+
+    /// Also trusts throwaway PEM certificates; the host name check stays the system's.
+    public init(trusting certificates: [String]) {
+        self.init()
+        let anchors = certificates.map { pem in
+            let lines = pem.split(separator: "\n").filter { !$0.hasPrefix("-") }
+            return SecCertificateCreateWithData(nil, Data(base64Encoded: lines.joined())! as CFData)!
+        }
+        configureTLS = { options in
+            sec_protocol_options_set_verify_block(options, { _, trust, done in
+                let trust = sec_trust_copy_ref(trust).takeRetainedValue()
+                SecTrustSetAnchorCertificates(trust, anchors as CFArray)
+                done(SecTrustEvaluateWithError(trust, nil))
+            }, .global())
+        }
+    }
     /// Wraps each signed core operation's exchange, so tests can record them.
     var exchange: @Sendable (_ body: Data, _ send: @Sendable () async throws -> (status: Int, body: Data)) async throws
         -> (status: Int, body: Data) = { try await $1() }
@@ -23,7 +41,7 @@ nonisolated(nonsending) func within<T>(
     _ operation: nonisolated(nonsending) () async throws -> T
 ) async throws -> T {
     // Only the first to settle acts, so a returned connection is never one that `stop` has closed.
-    let settled = Mutex(false)
+    let settled = Locked(false)
     let settle: @Sendable () -> Bool = {
         settled.withLock { done in
             defer { done = true }

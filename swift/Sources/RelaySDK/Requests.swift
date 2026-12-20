@@ -81,7 +81,7 @@ public final class RelayCoreClient {
     private let directory: URL
     /// The current second and the inputs already signed in it.
     private var claimed: (at: Int64, inputs: Set<Data>) = (-1, [])
-    var dialing = RelayDialing()
+    public var dialing = RelayDialing()
 
     public init(store: RelayListStore, signedBy key: Curve25519.Signing.PrivateKey, directory: URL) {
         self.store = store

@@ -158,7 +158,7 @@ public actor RelayRoutes {
                   dialing: RelayDialing(), onEnvelope: onEnvelope)
     }
 
-    init(store: RelayListStore, certificate: Data, signedBy signer: Curve25519.Signing.PrivateKey,
+    public init(store: RelayListStore, certificate: Data, signedBy signer: Curve25519.Signing.PrivateKey,
          core: sending RelayCoreClient? = nil, onRevoked: @escaping @Sendable () -> Void = {}, dialing: RelayDialing,
          onEnvelope: @escaping @Sendable (_ nodeID: Data, _ envelope: Data) -> Void) {
         (self.core, self.onRevoked) = (core, onRevoked)

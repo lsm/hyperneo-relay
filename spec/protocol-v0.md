@@ -223,6 +223,9 @@ the session. Data uses the ordered, stateful Noise transport.
 
 A Noise message MUST be at most 65,535 bytes (65,519 application plaintext
 bytes per ChaChaPoly transport frame). Larger messages require SDK chunking.
+When a stream starts over, after a restart or a new session generation, a
+chunked message may be partly delivered. An SDK that chunks MUST tell the
+application, which discards partial messages and resets its framing state.
 Discard session keys on disconnect, close, cryptographic failure, local
 revocation or replacement. Every reconnect requires a fresh handshake. End
 the session after 24 hours from handshake completion or when either direction

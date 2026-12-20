@@ -24,6 +24,12 @@ type Options = Pick<RelayPair, "record" | "peerCertificate" | "savePeerCertifica
   pairSecret: Uint8Array;
   /** Takes the peer's data in order, one chunk at a time. The chunk is acknowledged once this returns. */
   onData(chunk: Uint8Array): void;
+  /**
+   * The stream started over because an end restarted or the ends settled on a new
+   * generation. Data before this point may be partly delivered, so an application
+   * protocol that frames messages across chunks must reset its parser and state.
+   */
+  onRestart?(): void;
 };
 export type RelayNotice = {
   /** What `send()` gives an online peer. */
@@ -224,6 +230,7 @@ export class RelaySession {
       return !message.started;
     });
     this.#stream = new Stream(generation);
+    this.#options.onRestart?.();
   }
 
   /** Sends whatever is due, then sleeps until the next heartbeat, handshake message or resend. */

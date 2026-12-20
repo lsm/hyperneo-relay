@@ -9,7 +9,7 @@ endpoints. Pairing and sessions use Noise, so the relay never sees plaintext.
 | [`spec/protocol-v0.md`](spec/protocol-v0.md) | Protocol v0 specification |
 | [`vectors/`](vectors) | Test vectors with synthetic keys |
 | [`typescript/`](typescript) | TypeScript SDK, published to npm as [`hyperneo-relay`](https://www.npmjs.com/package/hyperneo-relay) |
-| [`swift/`](swift) and [`Package.swift`](Package.swift) | Swift SDK (`RelaySDK`) for iOS 26 and macOS 26 |
+| [`swift/`](swift) and [`Package.swift`](Package.swift) | Swift SDK (`RelaySDK`); links from iOS 17 and macOS 14, relays on iOS 26 and macOS 26 |
 
 ## Install
 
@@ -18,7 +18,7 @@ npm install hyperneo-relay
 ```
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.1.0")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.2.0")
 ```
 
 The SDKs also implement parts of a later protocol revision (signed node lists,

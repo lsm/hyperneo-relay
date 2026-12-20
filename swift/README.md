@@ -1,12 +1,15 @@
 # RelaySDK (Swift)
 
-Swift SDK for the HyperNeo end-to-end encrypted relay protocol. It requires
-iOS 26 or macOS 26 for system TLS hybrid key exchange support.
+Swift SDK for the HyperNeo end-to-end encrypted relay protocol. Apps from
+iOS 17 and macOS 14 can link it. The relay itself needs iOS 26 or macOS 26,
+for system ML-DSA-65 and TLS hybrid key exchange: before that, every core object
+is refused with `RelayCoreError.unsupportedSystem`, so check availability before
+offering the relay.
 
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.1.0")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.2.0")
 ```
 
 and depend on the `RelaySDK` product. The Noise bridge ships as a prebuilt
@@ -14,7 +17,9 @@ XCFramework attached to each GitHub release.
 
 To build from source, run `sh swift/build-noise.sh` with the Rust toolchain,
 the `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets and Xcode 26 or
-newer, then `RELAY_NOISE_LOCAL=1 swift test` from the repository root. The
+newer, then `RELAY_NOISE_LOCAL=1 RELAY_SDK_TESTS=1 swift test` from the repository
+root. The tests need iOS 26 and macOS 26 APIs, and `RELAY_SDK_TESTS=1` raises the
+package floor to those systems. The
 generated simulator slice targets Apple silicon.
 
 Call `verifyCoreObject(domain:signed:now:)` on every core-signed v1 object
@@ -121,15 +126,20 @@ start its `RelayPairSession`: the inviter tells the peer that it is paired only
 after `onPaired` returns. `onFailed` means the user needs a new credential. Both
 objects end by themselves. Call `close()` to abandon a pairing.
 
-`RelayPairSession(routes:record:peerCertificate:savePeerCertificate:secret:pinnedTo:pairSecret:onData:)`
+`RelayPairSession(routes:record:peerCertificate:savePeerCertificate:secret:pinnedTo:pairSecret:onData:onRestart:)`
 adds an active pair to `routes` and runs its encrypted session over every node
 that routes it. Keep a reference to it. `send(_:)` returns once the peer's
-application has the whole message. `onData` receives the peer's chunks in order,
+application has the whole message, which comes with the peer's next heartbeat.
+`submit(_:done:)` queues a message behind those already queued and returns at
+once, so several messages can go out in order without waiting; `done` gets what
+`send(_:)` would return or throw. `onData` receives the peer's chunks in order,
 each once. Both continue when the SDK replaces the session, which P does after 20
 seconds without a frame from E. If either end restarts, the stream starts over: a
 message that was sent but not acknowledged throws `RelayError.deliveryUnknown`,
-because the peer may already have it. Call `close()` on revocation and before
-closing the routes. It also ends the peer's session.
+because the peer may already have it. `onRestart` runs when the stream starts
+over. Data before it may be partly delivered, so an application that frames
+messages across chunks must reset its parser and state there. Call `close()` on
+revocation and before closing the routes. It also ends the peer's session.
 
 `notify(_:through:)` on the inviter's session prepares a `RelayNotice`. Call
 `send()` on the returned operation, and again after `coreUnreachable`. While a
@@ -139,6 +149,11 @@ ciphertext, in one push. If the peer vanishes before it acknowledges `message`,
 the push follows 15 to 20 seconds later. If the peer starts a new session after a
 restart, or you call `close()`, the push follows at once. The peer may then get
 both, so put the same notice ID in each.
+
+To reach a test relay on loopback, set `nodeURL` on a `RelayDialing` and trust
+its throwaway certificate with `RelayDialing(trusting:)`, then pass it to
+`RelayRoutes(store:certificate:signedBy:core:onRevoked:dialing:onEnvelope:)` or set
+`RelayCoreClient.dialing`. Never do either in a release build.
 
 For v0, `RelaySocket.connect(to:signedBy:)` signs the relay's challenge and
 returns after readiness.

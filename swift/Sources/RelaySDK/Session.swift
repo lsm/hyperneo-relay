@@ -102,6 +102,7 @@ public actor RelayPairSession {
     private let pair: RelayPair, isP: Bool
     private let secret: Data, pin: Data, pairSecret: Data
     private let onData: @Sendable (_ chunk: Data) -> Void
+    private let onRestart: (@Sendable () -> Void)?
     private var stream = Stream(generation: none)
     /// The session we send on.
     private var live: LiveSession?
@@ -119,17 +120,20 @@ public actor RelayPairSession {
     /// Adds the pair of this 224-byte active record to `routes`. `secret` is this endpoint's static X25519 key
     /// and `pin` the peer's public one. `savePeerCertificate` stores the peer's renewed certificate. `onData`
     /// takes the peer's chunks in order, and each is acknowledged once it returns. Both calls hold up the
-    /// routes, so return quickly.
+    /// routes, so return quickly. `onRestart` runs when the stream starts over because an end restarted or
+    /// the ends settled on a new generation: data before it may be partly delivered, so an application
+    /// protocol that frames messages across chunks must reset its parser and state.
     public init(routes: RelayRoutes, record: Data, peerCertificate: Data,
                 savePeerCertificate: @escaping @Sendable (Data) throws -> Void, secret: Data, pinnedTo pin: Data,
-                pairSecret: Data, onData: @escaping @Sendable (_ chunk: Data) -> Void) async throws {
+                pairSecret: Data, onData: @escaping @Sendable (_ chunk: Data) -> Void,
+                onRestart: (@Sendable () -> Void)? = nil) async throws {
         guard record.count == 224, [secret, pin, pairSecret].allSatisfy({ $0.count == 32 }) else {
             throw RelayError.invalidMessage
         }
         let ids = [0, 32, 64].map { Data(record.dropFirst($0).prefix(32)) }
         pair = try RelayPair(credential: ids[0], e: ids[1], p: ids[2])
         isP = peerCertificate.prefix(32) == ids[1]
-        (self.routes, self.onData) = (routes, onData)
+        (self.routes, self.onData, self.onRestart) = (routes, onData, onRestart)
         (self.secret, self.pin, self.pairSecret) = (secret, pin, pairSecret)
         dialing = routes.dialing
         try await routes.addPair(
@@ -149,6 +153,13 @@ public actor RelayPairSession {
         try await withCheckedThrowingContinuation { continuation in
             enqueue(message) { continuation.resume(with: $0) }
         }
+    }
+
+    /// Queues a message behind those already queued and returns at once. `done` gets what `send(_:)` would
+    /// return or throw. Use it to send several messages in order without waiting for each acknowledgement,
+    /// which comes with the peer's next heartbeat.
+    public func submit(_ message: Data, done: @escaping @Sendable (Result<Void, any Error>) -> Void = { _ in }) {
+        enqueue(message, done: done)
     }
 
     func enqueue(_ message: Data, done: @escaping @Sendable (Result<Void, any Error>) -> Void) {
@@ -235,6 +246,7 @@ public actor RelayPairSession {
         }
         queue.removeAll { $0.message.started }
         stream = Stream(generation: generation)
+        onRestart?()
     }
 
     /// Sends whatever is due, then sleeps until the next heartbeat, handshake message or resend.
