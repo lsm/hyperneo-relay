@@ -15,6 +15,8 @@ public enum RelayCoreError: String, Error {
     case identity
     /// The stored revocation list is older than the certificate's revocation floor.
     case listsRequired = "lists_required"
+    /// The system cannot verify ML-DSA-65 signatures (before iOS 26 and macOS 26).
+    case unsupportedSystem = "unsupported_system"
 }
 
 let coreClockSkew: Int64 = 300
@@ -37,6 +39,8 @@ private func open(domain: String, signed: Data, trusted: [Data]) throws -> Data 
         throw RelayCoreError.unknownKey
     }
     guard key.count == 32 + 1952 else { throw RelayCoreError.malformed }
+    // ML-DSA-65 needs iOS 26 or macOS 26. Earlier systems cannot verify core objects, so they refuse them.
+    guard #available(iOS 26, macOS 26, *) else { throw RelayCoreError.unsupportedSystem }
     let ed25519 = try Curve25519.Signing.PublicKey(rawRepresentation: key.prefix(32))
     let mldsa = try MLDSA65.PublicKey(rawRepresentation: key.dropFirst(32))
     let message = Data(domain.utf8) + body

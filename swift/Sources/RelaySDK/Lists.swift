@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Synchronization
 
 public struct RelayNode: Equatable, Sendable {
     public let id: Data, signingKey: Data, host: String, port: UInt16, linkPort: UInt16
@@ -126,10 +125,10 @@ public final class RelayListStore: Sendable {
         var nodes: (wire: Data, body: Data, list: RelayNodeList)?
         var revocations: (wire: Data, list: RelayRevocationList)?
     }
-    private let saved = Mutex(Saved())
+    private let saved = Locked(Saved())
     let refresh = ListRefresh()
     /// Called after the store adopts a node list.
-    let watchers = Mutex<[ObjectIdentifier: @Sendable () async -> Void]>([:])
+    let watchers = Locked<[ObjectIdentifier: @Sendable () async -> Void]>([:])
 
     public init(directory: URL, coreURL: URL? = nil, trusted: [Data] = embeddedCoreKeys, snapshot: Data = embeddedNodeList,
                 now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970.rounded(.up)) }) throws {

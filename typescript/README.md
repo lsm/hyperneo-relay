@@ -77,13 +77,16 @@ pinned Noise dependency to Wasm), `npm run build` and `npm test`.
   core refuses this endpoint as revoked, and the SDK then stops asking. Never show a certificate, or
   the lack of one, as presence: it does not say whether the peer is online.
 - `RelaySession(routes, { record, peerCertificate, savePeerCertificate,
-  staticSeed, peer, pairSecret, onData })` adds an active pair to `routes` and
+  staticSeed, peer, pairSecret, onData, onRestart })` adds an active pair to `routes` and
   runs its encrypted session over every node that routes it. `send(message)`
   resolves once the peer's application has the whole message. `onData` receives
   the peer's chunks in order, each once. Both continue when the SDK replaces the
   session, which P does after 20 seconds without a frame from E. If either end
   restarts, the stream starts over: a message that was sent but not acknowledged
-  rejects with `delivery_unknown`, because the peer may already have it. Call
+  rejects with `delivery_unknown`, because the peer may already have it.
+  `onRestart` runs when the stream starts over. Data before it may be partly
+  delivered, so an application that frames messages across chunks must reset
+  its parser and state there. Call
   `close()` on revocation and before closing the routes. It also ends the peer's
   session.
 - `notify(coreClient, { message, sealed, storeTtl, wake })` on the inviter's

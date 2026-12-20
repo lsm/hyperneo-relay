@@ -101,24 +101,6 @@ private final class LateClock: Clock, Sendable {
     }
 }
 
-extension RelayDialing {
-    /// Also trusts throwaway PEM certificates; the host name check stays the system's.
-    init(trusting certificates: [String]) {
-        self.init()
-        let anchors = certificates.map { pem in
-            let lines = pem.split(separator: "\n").filter { !$0.hasPrefix("-") }
-            return SecCertificateCreateWithData(nil, Data(base64Encoded: lines.joined())! as CFData)!
-        }
-        configureTLS = { options in
-            sec_protocol_options_set_verify_block(options, { _, trust, done in
-                let trust = sec_trust_copy_ref(trust).takeRetainedValue()
-                SecTrustSetAnchorCertificates(trust, anchors as CFArray)
-                done(SecTrustEvaluateWithError(trust, nil))
-            }, .global())
-        }
-    }
-}
-
 func integer(_ value: some FixedWidthInteger) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
 
 /// Signs node lists that name this file's own node on 127.0.0.1.

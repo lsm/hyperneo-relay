@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Synchronization
 
 public enum RelayKind: UInt8, Sendable {
     case handshake = 1, data, close
@@ -74,7 +73,7 @@ public final class RelaySocket: Sendable {
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
     /// Set once a v1 node answers `ready`, with the number of list requests it has yet to answer.
-    let lists = Mutex<(store: RelayListStore, unanswered: Int)?>(nil)
+    let lists = Locked<(store: RelayListStore, unanswered: Int)?>(nil)
 
     var isOpen: Bool { socket.state == .running }
 
