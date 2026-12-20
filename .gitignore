@@ -1,0 +1,10 @@
+node_modules/
+typescript/.build/
+typescript/dist/
+swift/.build/
+swift/.build-noise/
+swift/Tests/RelaySDKTests/Fixtures/
+swift/noise/target/
+.build/
+.swiftpm/
+*.xcframework.zip

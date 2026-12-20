@@ -1,0 +1,40 @@
+{
+  "name": "hyperneo-relay",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for the HyperNeo end-to-end encrypted relay protocol",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lsm/hyperneo-relay.git",
+    "directory": "typescript"
+  },
+  "homepage": "https://github.com/lsm/hyperneo-relay#readme",
+  "keywords": ["relay", "noise", "end-to-end-encryption", "hyperneo"],
+  "type": "module",
+  "engines": {
+    "node": ">=26.13.1"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build:wasm": "sh build-wasm.sh",
+    "build": "rm -rf dist && tsc -p tsconfig.json && mkdir -p dist/.build && cp .build/noise.wasm .build/wasm_exec.js dist/.build/",
+    "test": "node --test vectors.test.ts core.test.ts lists.test.ts selection.test.ts",
+    "prepublishOnly": "npm run build:wasm && npm run build && npm test"
+  },
+  "dependencies": {
+    "superpipe": "0.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

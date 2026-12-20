@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: typescript/wasm/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.13.1"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:wasm
+      - run: npm run build
+      - run: env -i PATH="$PATH" NODE_ENV=test npm test
+      - run: npm pack --dry-run
+
+  swift:
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: sh swift/build-noise.sh
+      - run: RELAY_NOISE_LOCAL=1 swift test

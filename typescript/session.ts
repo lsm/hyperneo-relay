@@ -1,0 +1,458 @@
+import { relayCrypto } from "./crypto.ts";
+import { chunks, closeFrame, dataFrame, decideGeneration, heartbeatFrame, none, readHeartbeat } from "./frames.ts";
+import { createNoise } from "./noise.ts";
+import type { RelayCoreClient } from "./requests.ts";
+import type { RelayPair, RelayRoutes } from "./routes.ts";
+
+const { beginSessionV1, replySessionV1 } = relayCrypto(createNoise);
+const every = 5_000;
+const freshKeyAfter = 20_000;
+const unconfirmedFor = 10_000;
+const unroutedFor = 60_000;
+const silentFor = 20_000;
+const keepOldFor = 10_000;
+const recent = 15_000;
+const maxFrames = 1_024;
+const maxCandidatesPerNode = 2;
+
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+
+type Options = Pick<RelayPair, "record" | "peerCertificate" | "savePeerCertificate"> & {
+  staticSeed: Uint8Array;
+  /** The peer's pinned static public key. */
+  peer: Uint8Array;
+  pairSecret: Uint8Array;
+  /** Takes the peer's data in order, one chunk at a time. The chunk is acknowledged once this returns. */
+  onData(chunk: Uint8Array): void;
+};
+export type RelayNotice = {
+  /** What `send()` gives an online peer. */
+  message: Uint8Array;
+  /** The same notice for the core: 29 to 2,800 bytes, encrypted with the pair's notification key as in v0. */
+  sealed: Uint8Array;
+  /** Seconds the core keeps the notice for the peer to take. Zero stores nothing. */
+  storeTtl: number;
+  /** Wakes the peer through APNs. */
+  wake: boolean;
+};
+type Message = { started: boolean; resolve(): void; reject(error: Error): void };
+type Outgoing = { message: Message; last: boolean; body: Uint8Array; sentAt: number; node?: string };
+type Transport = Awaited<ReturnType<typeof replySessionV1>>["session"];
+type Attempt = { at: number; noise?: Awaited<ReturnType<typeof beginSessionV1>> };
+type Reply = { ephemeral: string; node: string; message2: Uint8Array; expires: number };
+
+/** Data in both directions. It continues into a replacement session unless the ends settle on a new generation. */
+class Stream {
+  readonly generation: bigint;
+  readonly unacknowledged = new Map<number, Outgoing>();
+  readonly buffered = new Map<number, Uint8Array>();
+  next = 0;
+  delivered = -1;
+
+  constructor(generation: bigint) {
+    this.generation = generation;
+  }
+}
+
+/** One set of session keys. */
+class Session {
+  readonly transport: Transport;
+  readonly reply?: Reply;
+  readonly sent = new Map<bigint, { node: string; at: number }>();
+  readonly received = new Map<string, { counter: bigint; at: number }[]>();
+  /** Our stream generation when the session started. Every heartbeat on it repeats this. */
+  offered = none;
+  /** The peer's offer arrived, so both ends agree on the stream. No data moves before that. */
+  decided = false;
+  heard?: string;
+  heardAt = performance.now();
+
+  constructor(transport: Transport, reply?: Reply) {
+    this.transport = transport;
+    this.reply = reply;
+  }
+}
+
+/**
+ * Runs one active pair's encrypted session over every node that routes it.
+ * P starts the handshake and E answers.
+ */
+export class RelaySession {
+  readonly #routes: RelayRoutes;
+  readonly #options: Options;
+  readonly #credential: Uint8Array;
+  readonly #keys: Parameters<typeof beginSessionV1>[0];
+  readonly #isP: boolean;
+  #stream = new Stream(none);
+  /** The session we send on. */
+  #live?: Session;
+  /** The session that #live replaced at E, for receiving only. P discards its own before it starts another. */
+  #old?: Session;
+  #oldUntil = 0;
+  /** E's answered sessions, until a frame from P proves that P holds the keys of one. */
+  #candidates: Session[] = [];
+  /** P's unanswered handshake. */
+  #attempt?: Attempt;
+  #answers = Promise.resolve();
+  #queue: Outgoing[] = [];
+  #beatAt = 0;
+  #unroutedAt?: number;
+  #timer?: ReturnType<typeof setTimeout>;
+  #closed = false;
+
+  constructor(routes: RelayRoutes, options: Options) {
+    const { record, peerCertificate, savePeerCertificate, staticSeed, peer, pairSecret } = options;
+    if ([staticSeed, peer, pairSecret].some(key => key.length !== 32)) throw new Error("invalid_session_key");
+    const [credential, e, p] = [0, 32, 64].map(at => record.subarray(at, at + 32));
+    this.#routes = routes;
+    this.#options = options;
+    this.#credential = credential;
+    this.#keys = { pair: [credential, e, p], staticSeed, peer, pairSecret };
+    this.#isP = hex(peerCertificate.subarray(0, 32)) === hex(e);
+    routes.addPair({ record, peerCertificate, peerKey: peer, savePeerCertificate,
+      // A session's first frame is a heartbeat. The routes repeat a frame dropped here.
+      send: frame => { if (this.#live?.sent.size) this.#transmit(frame, this.#targets(this.#live)); },
+      routed: nodeId => this.#routed(nodeId),
+      receive: (nodeId, kind, payload) => this.#receive(nodeId, kind, payload) });
+    this.#update();
+  }
+
+  /**
+   * Sends a message, split into chunks of at most 65,502 bytes. Resolves once the
+   * peer's application has all of it. Rejects with `delivery_unknown` when the
+   * stream ends first, because the peer may or may not have received it.
+   */
+  send(message: Uint8Array) {
+    if (this.#closed) return Promise.reject(new Error("closed"));
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const shared = { started: false, resolve, reject };
+    // A resend must carry the same bytes, whatever the caller does with its buffer.
+    const bodies = chunks(Uint8Array.from(message));
+    for (const [i, body] of bodies.entries()) {
+      this.#queue.push({ message: shared, last: i === bodies.length - 1, body, sentAt: -Infinity });
+    }
+    this.#update();
+    return promise;
+  }
+
+  /**
+   * Prepares E's notice to P. Call the returned function to send it, and again
+   * after `core_unreachable`. An online peer gets it as session data and nothing
+   * is returned. Otherwise the core gets one push and its reply is returned. If
+   * the peer vanishes or the stream ends before the peer acknowledged the session
+   * data, the core gets the push too, so the peer may get both.
+   */
+  notify(core: Pick<RelayCoreClient, "push">, { message, sealed, storeTtl, wake }: RelayNotice) {
+    const [credential, , p] = this.#keys.pair;
+    const head = Buffer.alloc(5);
+    head.writeUInt32BE(storeTtl);
+    head[4] = Number(wake);
+    const push = core.push(Buffer.concat([p, credential, head, sealed]));
+    let delivered: Promise<boolean> | undefined;
+    return async (signal?: AbortSignal) => await (delivered ??= this.#deliver(message)) ? undefined : push(signal);
+  }
+
+  /** Sends to an online peer. False means it was offline, or never acknowledged and may lack the message. */
+  async #deliver(message: Uint8Array) {
+    if (!this.#online) return false;
+    const offline = Promise.withResolvers<boolean>();
+    // A replaced session has no two-way node until its first heartbeats return, so give the peer time first.
+    const check = () => {
+      if (this.#online) timer = setTimeout(check, every).unref();
+      else offline.resolve(false);
+    };
+    let timer = setTimeout(check, recent).unref();
+    return Promise.race([this.send(message).then(() => true, () => false), offline.promise]).finally(() => clearTimeout(timer));
+  }
+
+  get #online() {
+    return !!this.#live && this.#routes.routes(this.#credential).some(route => route.twoWay);
+  }
+
+  /** Tells the peer and erases the session keys. Call it on revocation and before closing the routes. */
+  close() {
+    this.#transmit(closeFrame, this.#routes.routes(this.#credential));
+    this.#closed = true;
+    clearTimeout(this.#timer);
+    this.#attempt?.noise?.close();
+    this.#attempt = undefined;
+    for (const session of [...this.#candidates, this.#live, this.#old]) this.#drop(session);
+    this.#restart(none);
+    for (const { message } of this.#queue) message.reject(new Error("closed"));
+    this.#queue = [];
+  }
+
+  /** Discards a session's keys. The stream waits for the next session. */
+  #drop(session?: Session) {
+    if (!session) return;
+    session.transport.close();
+    this.#candidates = this.#candidates.filter(candidate => candidate !== session);
+    if (session === this.#old) this.#old = undefined;
+    if (session === this.#live) {
+      this.#live = undefined;
+      this.#beatAt = 0;
+    }
+  }
+
+  #start(session: Session) {
+    this.#drop(this.#old);
+    this.#old = this.#live;
+    this.#oldUntil = performance.now() + keepOldFor;
+    this.#live = session;
+    session.offered = this.#stream.generation;
+    this.#beatAt = 0;
+    this.#routes.forgetEvidence(this.#credential);
+  }
+
+  /** Settles the stream from the two offers alone, so both ends decide alike. */
+  #decide(live: Session, offered: bigint) {
+    live.decided = true;
+    const generation = decideGeneration(live.offered, offered);
+    if (generation === live.offered) {
+      for (const frame of this.#stream.unacknowledged.values()) frame.sentAt = -Infinity;
+    } else {
+      this.#drop(this.#old);
+      this.#restart(generation);
+    }
+  }
+
+  /** Starts an empty stream. Whatever was sent on the last one has an unknown fate. */
+  #restart(generation: bigint) {
+    for (const { message } of this.#stream.unacknowledged.values()) message.reject(new Error("delivery_unknown"));
+    this.#queue = this.#queue.filter(({ message }) => {
+      if (message.started) message.reject(new Error("delivery_unknown"));
+      return !message.started;
+    });
+    this.#stream = new Stream(generation);
+  }
+
+  /** Sends whatever is due, then sleeps until the next heartbeat, handshake message or resend. */
+  #update() {
+    clearTimeout(this.#timer);
+    if (this.#closed) return;
+    const now = performance.now();
+    if (this.#oldUntil <= now) this.#drop(this.#old);
+    // E may have dropped these keys unconfirmed, or restarted. Only P can start over.
+    if (this.#isP && this.#live && this.#live.heardAt + silentFor <= now) this.#drop(this.#live);
+    if (this.#beatAt <= now) {
+      this.#beatAt = now + every;
+      this.#beat(now);
+    }
+    let next = this.#old ? this.#oldUntil : Infinity;
+    const live = this.#live;
+    if (live && this.#isP) next = Math.min(next, live.heardAt + silentFor);
+    if (live?.decided) {
+      const stream = this.#stream;
+      while (this.#queue.length && stream.unacknowledged.size < maxFrames) {
+        const frame = this.#queue.shift()!;
+        frame.message.started = true;
+        stream.unacknowledged.set(stream.next++, frame);
+      }
+      for (const [sequence, frame] of stream.unacknowledged) {
+        if (frame.sentAt + every <= now) {
+          const targets = this.#targets(live, frame);
+          frame.sentAt = now;
+          frame.node = targets.length === 1 ? hex(targets[0].nodeId) : undefined;
+          this.#transmit(dataFrame(BigInt(sequence), frame.body), targets);
+          if (this.#live !== live) break;
+        }
+        next = Math.min(next, frame.sentAt + every);
+      }
+    }
+    this.#timer = setTimeout(() => this.#update(), Math.max(0, Math.ceil(Math.min(next, this.#beatAt) - now))).unref();
+  }
+
+  #beat(now: number) {
+    const routes = this.#routes.routes(this.#credential);
+    if (!routes.length) {
+      this.#unroutedAt ??= now;
+      if (now - this.#unroutedAt >= unroutedFor) this.#drop(this.#live);
+      return;
+    }
+    this.#unroutedAt = undefined;
+    if (this.#live) {
+      for (const [counter, { at }] of this.#live.sent) {
+        if (now - at <= recent) break;
+        this.#live.sent.delete(counter);
+      }
+      for (const { nodeId } of routes) this.#heartbeat(nodeId);
+    } else if (this.#isP) {
+      if (!this.#attempt || now - this.#attempt.at >= freshKeyAfter) void this.#begin(now);
+      else this.#offer();
+    }
+  }
+
+  /** A node newly routes the pair. */
+  #routed(nodeId: Uint8Array) {
+    if (this.#live) this.#heartbeat(nodeId);
+    else if (this.#attempt) this.#offer(nodeId);
+    else this.#beatAt = 0;
+    this.#update();
+  }
+
+  async #begin(now: number) {
+    this.#attempt?.noise?.close();
+    const attempt: Attempt = this.#attempt = { at: now };
+    const noise = await beginSessionV1(this.#keys);
+    if (this.#attempt !== attempt) return noise.close();
+    attempt.noise = noise;
+    this.#offer();
+  }
+
+  /** Sends message 1 through one node, or through every node that routes the pair. */
+  #offer(only?: Uint8Array) {
+    const message1 = this.#attempt?.noise?.message1;
+    if (!message1) return;
+    for (const { nodeId } of this.#routes.routes(this.#credential)) {
+      if (!only || hex(only) === hex(nodeId)) this.#envelope(nodeId, 1, message1);
+    }
+  }
+
+  #receive(nodeId: Uint8Array, kind: number, payload: Uint8Array) {
+    if (this.#closed) return;
+    if (kind === 2) this.#open(nodeId, payload);
+    else if (kind === 1 && this.#isP) this.#finish(nodeId, payload);
+    else if (kind === 1) this.#answers = this.#answers.then(() => this.#answer(nodeId, payload));
+  }
+
+  #finish(nodeId: Uint8Array, message2: Uint8Array) {
+    const noise = this.#attempt?.noise;
+    if (!noise) return;
+    let started;
+    try {
+      started = noise.finish(message2, this.#status(nodeId, none, this.#stream.generation));
+    } catch {
+      return; // A stale or forged reply. The genuine one can still complete this attempt.
+    }
+    this.#attempt = undefined;
+    const session = new Session(started.session);
+    session.sent.set(0n, { node: hex(nodeId), at: performance.now() });
+    this.#start(session);
+    this.#envelope(nodeId, 2, started.heartbeat);
+    this.#update();
+  }
+
+  /** Answers the first copy of a message 1, and later copies with the same reply. */
+  async #answer(nodeId: Uint8Array, message1: Uint8Array) {
+    const ephemeral = hex(message1.subarray(0, 32));
+    const node = hex(nodeId);
+    for (const candidate of this.#candidates) if (candidate.reply!.expires <= performance.now()) this.#drop(candidate);
+    let session = [...this.#candidates, this.#live].find(held => held?.reply?.ephemeral === ephemeral);
+    if (!session) {
+      // A node that replays old handshakes fills only its own places and displaces nothing.
+      if (this.#candidates.filter(({ reply }) => reply!.node === node).length >= maxCandidatesPerNode) return;
+      const answered = await replySessionV1(this.#keys, message1).catch(() => undefined);
+      if (!answered) return;
+      if (this.#closed) return answered.session.close();
+      session = new Session(answered.session,
+        { ephemeral, node, message2: answered.message2, expires: performance.now() + unconfirmedFor });
+      this.#candidates.push(session);
+    }
+    this.#envelope(nodeId, 1, session.reply!.message2);
+  }
+
+  #open(nodeId: Uint8Array, payload: Uint8Array) {
+    for (const session of [...this.#candidates, this.#live, this.#old]) {
+      if (!session) continue;
+      let frame;
+      try {
+        frame = session.transport.open(payload);
+      } catch {
+        this.#drop(session); // These keys reached their age or message limit.
+      }
+      if (!frame) continue;
+      if (this.#candidates.includes(session)) {
+        const others = this.#candidates.filter(candidate => candidate !== session);
+        this.#candidates = [];
+        for (const { transport } of others) transport.close();
+        this.#start(session);
+      }
+      this.#take(session, nodeId, Buffer.from(payload.subarray(0, 8)).readBigUInt64BE(), frame);
+      break;
+    }
+    this.#update();
+  }
+
+  #take(session: Session, nodeId: Uint8Array, counter: bigint, frame: Buffer) {
+    const now = session.heardAt = performance.now();
+    const node = session.heard = hex(nodeId);
+    // Only a counter with no later, higher one can still become the highest recent counter.
+    session.received.set(node, [...(session.received.get(node) ?? []).filter(entry => entry.counter > counter && now - entry.at <= recent),
+      { counter, at: now }]);
+    if (frame[0] === 3) this.#routes.receiveCertificate(this.#credential, frame);
+    else if (frame[0] === 1 && frame.length >= 9 && session.decided) {
+      const stream = this.#stream;
+      const sequence = Number(frame.readBigUInt64BE(1));
+      if (sequence > stream.delivered && sequence <= stream.delivered + maxFrames && !stream.buffered.has(sequence)) {
+        stream.buffered.set(sequence, frame.subarray(9));
+      }
+      for (let body; !this.#closed && (body = stream.buffered.get(stream.delivered + 1));) {
+        this.#options.onData(body);
+        stream.buffered.delete(++stream.delivered);
+      }
+    } else if (frame[0] === 2 && frame.length === 73) {
+      const beat = readHeartbeat(frame);
+      if (session === this.#live && !session.decided) this.#decide(session, beat.offered);
+      const { generation, unacknowledged } = this.#stream;
+      if (beat.current === generation && beat.delivered !== none) {
+        for (const [sequence, { last, message }] of unacknowledged) {
+          if (sequence > beat.delivered) break;
+          unacknowledged.delete(sequence);
+          if (last) message.resolve();
+        }
+      }
+      const acknowledged = session.sent.get(beat.counter);
+      if (session === this.#live && acknowledged?.node === node && hex(beat.nodeId) === node) {
+        this.#routes.acknowledged(this.#credential, nodeId, { sentAt: acknowledged.at, receivedAt: now });
+      }
+      this.#routes.seekList(nodeId, beat.nodeListSequence);
+    } else if (frame[0] === closeFrame[0] && frame.length === 1) this.#drop(session);
+  }
+
+  /** Where to send a frame: the node the peer was last heard on, or for a resend another two-way node. */
+  #targets(live: Session, resend?: Outgoing) {
+    const routes = this.#routes.routes(this.#credential);
+    const another = resend && resend.sentAt > 0 && routes.find(route => route.twoWay && hex(route.nodeId) !== resend.node);
+    const target = another || routes.find(route => hex(route.nodeId) === live.heard);
+    return target ? [target] : routes;
+  }
+
+  #heartbeat(nodeId: Uint8Array) {
+    const live = this.#live;
+    if (!live) return;
+    const now = performance.now();
+    const heard = live.received.get(hex(nodeId))?.find(({ at }) => now - at <= recent);
+    this.#transmit(this.#status(nodeId, heard?.counter ?? none, live.offered), [{ nodeId }]);
+  }
+
+  #status(nodeId: Uint8Array, counter: bigint, offered: bigint) {
+    const { generation, delivered } = this.#stream;
+    return heartbeatFrame({ nodeId, counter, delivered: BigInt.asUintN(64, BigInt(delivered)),
+      nodeListSequence: this.#routes.nodeListSequence, offered, current: generation });
+  }
+
+  /** Seals the frame under its own counter for each node. */
+  #transmit(frame: Uint8Array, targets: { nodeId: Uint8Array }[]) {
+    for (const { nodeId } of targets) {
+      const live = this.#live;
+      if (!live) return;
+      let sealed;
+      try {
+        [sealed] = live.transport.seal(frame);
+      } catch {
+        return this.#drop(live); // These keys reached their age or message limit.
+      }
+      live.sent.set(sealed.readBigUInt64BE(), { node: hex(nodeId), at: performance.now() });
+      this.#envelope(nodeId, 2, sealed);
+    }
+  }
+
+  #envelope(nodeId: Uint8Array, kind: number, payload: Uint8Array) {
+    const [, e, p] = this.#keys.pair;
+    const head = Buffer.alloc(8);
+    head[0] = kind;
+    head.writeUInt16BE(payload.length, 6);
+    this.#routes.routes(this.#credential).find(route => hex(route.nodeId) === hex(nodeId))
+      ?.send(Buffer.concat([...(this.#isP ? [e, p] : [p, e]), head, payload]));
+  }
+}

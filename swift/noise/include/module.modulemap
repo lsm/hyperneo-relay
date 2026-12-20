@@ -1,0 +1,4 @@
+module RelayNoise {
+    header "RelayNoise.h"
+    export *
+}
