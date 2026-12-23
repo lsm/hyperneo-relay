@@ -29,7 +29,8 @@ type Options = {
   staticSeed: Uint8Array;
   /**
    * Store the pair durably, then start its `RelaySession`. An inviter may return a promise: the peer is told it
-   * is paired only after it resolves, and a rejected one is tried again when the peer repeats itself.
+   * is paired only after it resolves, and a rejected one is tried again when the peer repeats itself. If the
+   * pairing expires while saving, `onFailed` follows once the save settles: drop what was stored.
    */
   onPaired: (pair: NewPair) => void | Promise<void>;
   /** Pairing ended with `expired` or `confirmation_failed`. Start again with a new credential. */
@@ -96,11 +97,16 @@ export function invitePeer({ routes, credentialId, psk, staticSeed, onPaired, on
   let won: { message1: string; message2: Buffer<ArrayBuffer>; message3: Buffer; message4: Buffer<ArrayBuffer> } | undefined;
   let closed = false;
   let saving = false;
+  let expired = false;
+  // Message 3 can be opened only once, so a failed save is retried from this.
+  let confirmed: { message3: Buffer; decided: NonNullable<typeof won>; pair: NewPair } | undefined;
   const secret = Buffer.from(psk);
 
   const nodes = pendingNodes(routes, credentialId, () => {
     close();
-    if (!won && !saving) onFailed("expired");
+    if (won) return;
+    expired = true;
+    if (!saving) onFailed("expired");
   });
   function release() {
     for (const candidate of candidates.values()) candidate.close();
@@ -147,24 +153,40 @@ export function invitePeer({ routes, credentialId, psk, staticSeed, onPaired, on
     nodes.keepSending(nodeId, seal(id, own, handshake, candidate.message2));
   }
 
+  /** Message 4 tells the peer it is paired, so nothing sends it before this end has stored the pair. */
+  function save({ decided, pair }: NonNullable<typeof confirmed>) {
+    const finish = () => {
+      won = decided;
+      confirmed = undefined;
+      release();
+      for (const { nodeId } of routes.pendingRoutes(credentialId) ?? []) nodes.keepSending(nodeId, decided.message4);
+    };
+    const saved = onPaired(pair);
+    if (!saved) return finish();
+    saving = true;
+    const settled = (stored: boolean) => {
+      saving = false;
+      if (expired) onFailed("expired");
+      else if (stored && !closed) finish();
+    };
+    void saved.then(() => settled(true), () => settled(false));
+  }
+
   function confirm(message3: Buffer, { id, key, certificate }: NonNullable<typeof peer>) {
+    if (confirmed) {
+      if (message3.equals(confirmed.message3)) save(confirmed);
+      return;
+    }
     for (const [message1, candidate] of candidates) {
       const result = candidate.confirm(message3, routes.endpoint.certificate);
       if (!result) continue;
-      const decided = { message1, message3, message2: seal(id, own, handshake, candidate.message2),
-        message4: seal(id, own, data, result.message4) };
-      const finish = () => {
-        won = decided;
-        release();
-        for (const { nodeId } of routes.pendingRoutes(credentialId) ?? []) nodes.keepSending(nodeId, decided.message4);
+      confirmed = {
+        message3,
+        decided: { message1, message3, message2: seal(id, own, handshake, candidate.message2),
+          message4: seal(id, own, data, result.message4) },
+        pair: { record: result.record, peerCertificate: certificate, peerKey: key, pairSecret: result.pairSecret },
       };
-      // Message 4 tells the peer it is paired, so nothing can send it before this end has stored the pair.
-      const saved = onPaired({ record: result.record, peerCertificate: certificate, peerKey: key,
-        pairSecret: result.pairSecret });
-      if (!saved) return finish();
-      saving = true;
-      void saved.then(() => { if (!closed) finish(); }, () => {}).finally(() => { saving = false; });
-      return;
+      return save(confirmed);
     }
   }
 
