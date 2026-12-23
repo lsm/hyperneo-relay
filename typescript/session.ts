@@ -222,12 +222,18 @@ export class RelaySession {
     }
   }
 
-  /** Starts an empty stream. Whatever was sent on the last one has an unknown fate. */
+  /**
+   * Starts an empty stream. Whatever was sent on the last one has an unknown fate. Replacing a stream also drops
+   * what still waits: it was written for the old one, and the application is about to start over.
+   */
   #restart(generation: bigint) {
     for (const { message } of this.#stream.unacknowledged.values()) message.reject(new Error("delivery_unknown"));
+    // The first generation replaces nothing, and `close` rejects what waits itself.
+    const replaced = this.#stream.generation !== none && generation !== none;
     this.#queue = this.#queue.filter(({ message }) => {
-      if (message.started) message.reject(new Error("delivery_unknown"));
-      return !message.started;
+      const dropped = replaced || message.started;
+      if (dropped) message.reject(new Error("delivery_unknown"));
+      return !dropped;
     });
     this.#stream = new Stream(generation);
     this.#options.onRestart?.();

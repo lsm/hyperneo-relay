@@ -238,13 +238,16 @@ public actor RelayPairSession {
         }
     }
 
-    /// Starts an empty stream. Whatever was sent on the last one has an unknown fate.
+    /// Starts an empty stream. Whatever was sent on the last one has an unknown fate. Replacing a stream also drops
+    /// what still waits: it was written for the old one, and the application is about to start over.
     private func restart(_ generation: UInt64) {
         // A message's last frame settles it, whether that frame was sent or still waits here.
-        for frame in stream.unacknowledged + queue where frame.last && frame.message.started {
+        // The first generation replaces nothing, and `close` fails what waits itself.
+        let replaced = stream.generation != none && generation != none
+        for frame in stream.unacknowledged + queue where frame.last && (replaced || frame.message.started) {
             frame.message.done(.failure(RelayError.deliveryUnknown))
         }
-        queue.removeAll { $0.message.started }
+        queue.removeAll { replaced || $0.message.started }
         stream = Stream(generation: generation)
         onRestart?()
     }
