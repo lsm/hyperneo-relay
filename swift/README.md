@@ -9,7 +9,7 @@ offering the relay.
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.2.0")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.0")
 ```
 
 and depend on the `RelaySDK` product. The Noise bridge ships as a prebuilt
@@ -27,7 +27,7 @@ Call `verifyCoreObject(domain:signed:now:)` on every core-signed v1 object
 only when the Ed25519 and ML-DSA-65 signatures both verify under one key in
 `embeddedCoreKeys`, and the time is within the object's validity plus 300
 seconds of skew. It throws `RelayCoreError`. ML-DSA-65 uses the system
-CryptoKit. The embedded set is empty until a release adds the production
+CryptoKit. The embedded set holds the production
 core key.
 
 Use one `RelayListStore(directory:)` per cache directory. Feed it signed bytes
@@ -35,8 +35,8 @@ through `updateNodes` and `updateRevocations`; each returns whether it saved
 a newer list. Use `currentNodes` for an unexpired list and `discoveryNodes`
 to reach a node and verify its challenge before fetching current lists.
 `revocations(for:)` throws `listsRequired` until the stored list covers the
-certificate's revocation floor. A release fills `embeddedNodeList` alongside
-its core keys.
+certificate's revocation floor. `embeddedNodeList` holds the
+production snapshot.
 
 `RelaySocket.connect(to:store:certificate:signedBy:)` opens `/v1/connect` on a
 `RelayNode` from the store and checks the node's signed challenge against the
