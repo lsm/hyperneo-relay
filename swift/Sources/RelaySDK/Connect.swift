@@ -121,7 +121,9 @@ extension RelaySocket {
     ) async throws -> Data {
         let held = store.held, ours = held.signed
         let (nodeID, proved, random, theirs, theirRevocations) = try await greet(held, nonce: nonce)
-        var waiting = store.currentNodes == nil || theirs > held.version || theirRevocations > held.revocationSequence
+        // Sequence 0 alone cannot show that a new store holds no revocation list to authenticate against.
+        var waiting = store.currentNodes == nil || ours.revocations == nil || theirs > held.version
+            || theirRevocations > held.revocationSequence
         // A node with older lists asks right after its challenge and refuses authentication
         // until it has current ones, so answer it first. The timeout covers a node that never asks.
         var expected = ours.nodes != nil && held.version > theirs
