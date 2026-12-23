@@ -1,10 +1,11 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { productionCoreKey } from "./production-defaults.ts";
 
 /**
  * Trusted core public keys, each `ed25519_public (32) || mldsa_public (1952)`.
- * A release adds a key here before the core signs with it.
+ * Pin new keys before the core signs with them.
  */
-export const embeddedCoreKeys: readonly Uint8Array[] = [];
+export const embeddedCoreKeys: readonly Uint8Array[] = [productionCoreKey];
 
 export const coreClockSkew = 300n;
 const maxWindow = 86_400n;

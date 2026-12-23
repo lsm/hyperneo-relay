@@ -63,7 +63,7 @@ struct TestCoreKey {
 
     try signed("node list wrong ML-DSA key").write(to: directory.appending(path: "nodes"))
     #expect(try open().discoveryNodes?.issuedAt == 1_800_000_000)
-    #expect(try RelayListStore(directory: directory).discoveryNodes == nil)
+    #expect(try RelayListStore(directory: directory, trusted: []).discoveryNodes == nil)
 }
 
 @Test func listStorePrefersHigherSequencesAndEnforcesRevocationFloor() throws {

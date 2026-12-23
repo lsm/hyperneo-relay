@@ -7,11 +7,11 @@ It is not published to npm. Each GitHub release carries the built package,
 including the Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.2.0/hyperneo-relay-0.2.0.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.0/hyperneo-relay-0.3.0.tgz
 ```
 
 In `package.json` that is
-`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.2.0/hyperneo-relay-0.2.0.tgz"`.
+`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.0/hyperneo-relay-0.3.0.tgz"`.
 
 ```ts
 import { beginPair, replyPair, RelayListStore, connectNode } from "hyperneo-relay";
@@ -25,15 +25,15 @@ pinned Noise dependency to Wasm), `npm run build` and `npm test`.
   only when the Ed25519 and ML-DSA-65 signatures both verify under one key in
   `embeddedCoreKeys`, and the time is within the object's validity plus 300
   seconds of skew. It throws `malformed`, `unknown_key`, `bad_signature`,
-  `not_yet_valid` or `expired`. The embedded set is empty until a release
-  adds the production core key.
+  `not_yet_valid` or `expired`. The embedded set holds
+  the production core key.
 - Use one `RelayListStore(directory)` per cache directory. Feed it signed bytes
   through `updateNodes` and `updateRevocations`; each returns whether it saved
   a newer list. Use `currentNodes` for an unexpired list and `discoveryNodes`
   to reach a node and verify its challenge before fetching current lists.
   `revocationsFor(certificate)` throws `lists_required` until the stored list
-  covers the certificate's revocation floor. A release fills the embedded
-  node-list snapshot alongside its core keys.
+  covers the certificate's revocation floor. A release embeds the
+  production node-list snapshot alongside its core keys.
 - `connectNode(store, { host, port }, { certificate, key })` opens
   `/v1/connect`, checks the node's signed challenge against the stored list,
   fetches lists once before authenticating when the node's are newer, and

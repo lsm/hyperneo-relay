@@ -44,7 +44,7 @@ test("the SDK restores signed lists from disk and ignores older versions", () =>
 
     writeFileSync(join(directory, "nodes"), signed("node list wrong ML-DSA key"));
     assert.equal(open().discoveryNodes?.issuedAt, 1_800_000_000n);
-    assert.equal(new RelayListStore(directory).discoveryNodes, undefined);
+    assert.equal(new RelayListStore(directory, { trusted: [] }).discoveryNodes, undefined);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -81,6 +81,18 @@ test("higher sequences take precedence, and a signed list below the certificate 
     assert.throws(() => store.revocationsFor(certificate), /^Error: lists_required$/);
     assert.equal(store.updateRevocations(signed("revocation list")), true);
     assert.equal(store.revocationsFor(certificate).sequence, 7n);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a fresh install verifies its production discovery list with default trust", () => {
+  const directory = mkdtempSync(join(tmpdir(), "relay-production-"));
+  try {
+    const store = new RelayListStore(directory);
+    assert.deepEqual(store.discoveryNodes?.nodes.map(node => node.host).sort(), [
+      "chi.relay.hyperneo.dev", "nyc.relay.hyperneo.dev", "sjo.relay.hyperneo.dev",
+    ]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

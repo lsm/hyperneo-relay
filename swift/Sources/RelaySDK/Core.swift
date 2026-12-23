@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 
 /// Trusted core public keys, each `ed25519_public (32) || mldsa_public (1952)`.
-/// A release adds a key here before the core signs with it.
-public let embeddedCoreKeys: [Data] = []
+/// Pin new keys before the core signs with them.
+public let embeddedCoreKeys: [Data] = [productionCoreKey]
 
 public enum RelayCoreError: String, Error {
     case malformed

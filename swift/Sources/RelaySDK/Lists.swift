@@ -23,8 +23,8 @@ public struct RelayRevocationList: Equatable, Sendable {
 
 private let nodeDomain = "relay-v1/node-list\0"
 private let revocationDomain = "relay-v1/revocations\0"
-/// A release embeds a signed node-list snapshot here alongside its trusted core keys.
-public let embeddedNodeList = Data()
+/// Signed production node-list snapshot for initial discovery.
+public let embeddedNodeList = productionNodeList
 
 private protocol Versioned { var sequence: UInt64 { get }; var issuedAt: Int64 { get } }
 extension RelayNodeList: Versioned {}

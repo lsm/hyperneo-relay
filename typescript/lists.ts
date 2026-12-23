@@ -2,11 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { coreClockSkew, coreValidity, embeddedCoreKeys, openCoreObject, verifyCoreObject } from "./core.ts";
+import { productionNodeList } from "./production-defaults.ts";
 
 const nodeDomain = "relay-v1/node-list\0";
 const revocationDomain = "relay-v1/revocations\0";
-// A release embeds a signed snapshot here alongside its trusted core keys.
-const embeddedNodeList = Buffer.from("", "hex");
 
 type Version = { sequence: bigint; issuedAt: bigint };
 type Options = { trusted?: readonly Uint8Array[]; snapshot?: Uint8Array; now?: () => number; coreUrl?: string };
@@ -99,7 +98,7 @@ export class RelayListStore {
   #nodes?: { wire: Buffer; body: Buffer; list: ReturnType<typeof decodeNodes> };
   #revocations?: { wire: Buffer; list: ReturnType<typeof decodeRevocations> };
 
-  constructor(directory: string, { trusted = embeddedCoreKeys, snapshot = embeddedNodeList,
+  constructor(directory: string, { trusted = embeddedCoreKeys, snapshot = productionNodeList,
     now = () => Date.now() / 1000, coreUrl }: Options = {}) {
     if (coreUrl && new URL(coreUrl).protocol !== "https:") throw new TypeError("Relay core URL must use HTTPS");
     this.#directory = directory;
