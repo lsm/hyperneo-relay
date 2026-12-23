@@ -17,11 +17,11 @@ The TypeScript SDK is not on npm. Install the tarball attached to the release,
 which includes the built Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.0/hyperneo-relay-0.3.0.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.1/hyperneo-relay-0.3.1.tgz
 ```
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.0")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.1")
 ```
 
 The SDKs also implement parts of a later protocol revision (signed node lists,

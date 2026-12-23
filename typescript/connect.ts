@@ -265,7 +265,9 @@ export async function connectNode(store: RelayListStore, address: { host: string
   endpoint: RelayEndpoint, options: Options = {}) {
   return withNode(store, address, options, async node => {
     const { socket, next, send, held, challenge, nodeId, random, listed, proved, unknown } = node;
-    let waiting = !store.currentNodes || newer(challenge.node_list_seq, challenge.node_list_issued_at, held) ||
+    // Sequence 0 alone cannot show that a new store holds no revocation list to authenticate against.
+    let waiting = !store.currentNodes || !store.signedLists.revocations ||
+      newer(challenge.node_list_seq, challenge.node_list_issued_at, held) ||
       BigInt(challenge.revocation_seq) > held.revocationSequence;
     // A node with older lists asks right after its challenge (step 3) and refuses
     // authentication until it has current ones, so answer it first. A node that
