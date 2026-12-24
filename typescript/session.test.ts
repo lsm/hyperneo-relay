@@ -67,9 +67,9 @@ async function connect(t: TestContext, nodes: Node[], uploadPerMs = Infinity) {
     t.after(() => session.close());
     /** How long each message waited for its acknowledgement, in milliseconds. */
     const waits: number[] = [];
-    const send = (text: string) => {
+    const send = (text: string, size = 1_000) => {
       const at = now;
-      session.send(Buffer.alloc(1_000, text)).then(() => waits.push(now - at), () => {});
+      session.send(Buffer.alloc(size, text)).then(() => waits.push(now - at), () => {});
     };
     return { send, used, received, waits };
   };
@@ -158,6 +158,17 @@ test("a slow upload that keeps moving causes no resends", async t => {
   for (let i = 0; i < 80; i++) e.send("a");
   await run(9_000);
   assert.deepEqual([e.used.length, p.received.length, e.waits.length], [80, 80, 80]);
+});
+
+test("a large first message on a slow upload is sent once", async t => {
+  // It takes 2 seconds to upload, although small frames return within 60 ms.
+  const { e, p, run } = await connect(t, [{ e: 10, p: 15 }, { e: 20, p: 25 }], 11);
+  await run(3_000);
+  e.send("a");
+  await run(500);
+  e.send("b", 22_000);
+  await run(4_000);
+  assert.deepEqual([e.used.length, p.received, e.waits.length], [2, ["a", "b"], 2]);
 });
 
 test("a lost message arrives after about three round trips, through another node", async t => {
