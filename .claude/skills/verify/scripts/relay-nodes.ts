@@ -18,6 +18,8 @@ export type Shape = {
   dropEvery: number;
   /** P starts with a node list from five minutes ago, as after a pause. The nodes hold the re-signed one. */
   staleLists: boolean;
+  /** P's certificate was renewed after a revocation that P's list lacks, so P needs the nodes' list to use it. */
+  raisedFloor: boolean;
 };
 /** Envelopes and bytes one end sent. Lost ones count, since they used its upload. */
 export type Sent = { envelopes: number; bytes: number; large: number; lost: number };
@@ -99,15 +101,15 @@ export async function startRelay(shape: Shape) {
   const now = Math.floor(Date.now() / 1_000);
   const pairSecret = randomBytes(32), credential = randomBytes(32), account = randomBytes(32);
 
-  const endpoint = () => {
+  const endpoint = (floor: number) => {
     const signing = generateKeyPairSync("ed25519"), box = generateKeyPairSync("x25519");
     const [key, boxKey] = [rawPublic(signing.publicKey, 32), rawPublic(box.publicKey, 32)];
     const id = sha("sha256", key), notAfter = now + day - 60;
     const certificate = seal("relay-v1/endpoint-cert\0",
-      Buffer.concat([id, key, boxKey, account, Buffer.of(0), u64(now - 60), u64(notAfter), u64(1)]));
+      Buffer.concat([id, key, boxKey, account, Buffer.of(0), u64(now - 60), u64(notAfter), u64(floor)]));
     return { id, signing, boxKey, box, certificate, notAfter };
   };
-  const ends = { e: endpoint(), p: endpoint() };
+  const ends = { e: endpoint(1), p: endpoint(shape.raisedFloor ? 2 : 1) };
   const pair = Buffer.concat([credential, ends.e.id, ends.p.id]);
   const signPair = (side: Side) => sign(null, Buffer.concat([text("relay-v0/pair\0"), pair]), ends[side].signing.privateKey);
   const record = Buffer.concat([pair, signPair("p"), signPair("e")]);
@@ -116,7 +118,7 @@ export async function startRelay(shape: Shape) {
   /** When each end's upload is free again. */
   const free: Record<Side, number> = { e: 0, p: 0 };
   const problems: string[] = [];
-  let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0) };
+  let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0), oldRevocations: Buffer.alloc(0) };
 
   const connected = Promise.withResolvers<void>();
   let routes = 0;
@@ -147,7 +149,7 @@ export async function startRelay(shape: Shape) {
         if (message.type === "hello") {
           peer.text({ type: "challenge", node_id: id.toString("hex"), challenge: challenge.toString("hex"),
             node_signature: sign(null, Buffer.concat([text("relay-v1/node\0"), field("nonce"), challenge]), key.privateKey).toString("hex"),
-            node_list_seq: 1, node_list_issued_at: now, revocation_seq: 1 });
+            node_list_seq: 1, node_list_issued_at: now, revocation_seq: shape.raisedFloor ? 2 : 1 });
         } else if (message.type === "authenticate") {
           const found = (["e", "p"] as const).find(side => ends[side].certificate.equals(field("certificate")));
           if (!found || found !== from || !verify(null, Buffer.concat([text("relay-v1/connect\0"), ends[found].id, challenge, id]),
@@ -200,10 +202,12 @@ export async function startRelay(shape: Shape) {
   const linkKey = randomBytes(32);
   const nodeList = (issuedAt: number) => seal("relay-v1/node-list\0", Buffer.concat([u64(1), u64(issuedAt), u64(issuedAt + day - 60),
     u16(nodes.length), ...nodes.map(node => node.entry), Buffer.of(0), Buffer.of(1), linkKey]));
+  const revocations = (sequence: number) => seal("relay-v1/revocations\0", Buffer.concat([u64(sequence), u64(now), u32(0), u32(0), u32(0)]));
   lists = {
     nodes: nodeList(now),
     stale: nodeList(now - 300),
-    revocations: seal("relay-v1/revocations\0", Buffer.concat([u64(1), u64(now), u32(0), u32(0), u32(0)])),
+    revocations: revocations(shape.raisedFloor ? 2 : 1),
+    oldRevocations: revocations(1),
   };
 
   return {
@@ -215,7 +219,7 @@ export async function startRelay(shape: Shape) {
     fixture(side: Side) {
       const own = ends[side], peer = ends[side === "e" ? "p" : "e"];
       return Object.fromEntries(Object.entries({ core_key: coreKey,
-        node_list: shape.staleLists && side === "p" ? lists.stale : lists.nodes, revocations: lists.revocations, record,
+        node_list: shape.staleLists && side === "p" ? lists.stale : lists.nodes, revocations: side === "p" ? lists.oldRevocations : lists.revocations, record,
         pair_secret: pairSecret, certificate: own.certificate, signing_seed: seed(own.signing.privateKey),
         static_seed: seed(own.box.privateKey), peer_certificate: peer.certificate, peer_static: peer.boxKey,
         path: text(`/v1/connect?${side}`) })

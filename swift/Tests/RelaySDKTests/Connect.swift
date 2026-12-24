@@ -115,6 +115,18 @@ private func listsMessage(_ nodes: Data, _ revocations: Data, size: Int = 0) -> 
     #expect(store.currentNodes?.issuedAt == 1_800_000_300)
 }
 
+/// A certificate renewed after a revocation needs the node's newer list before it can be used.
+@Test(.timeLimit(.minutes(1))) func nodeConnectionWaitsForTheListItsCertificateNeeds() async throws {
+    let vectors = try ConnectVectors(), directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let snapshot = try vectors.nodeList(issuedAt: 1_800_000_000), store = try vectors.store(directory, snapshot: snapshot)
+    let old = integer(UInt64(1)) + integer(Int64(1_800_000_000)) + Data(count: 12)
+    _ = try store.updateRevocations(vectors.testKey.sign(old, domain: "relay-v1/revocations\0"))
+    let (result, sent) = try await vectors.connect(store, lists: listsMessage(snapshot, vectors.revocations))
+    #expect(try result.get() == vectors.node.bytes("node_id"))
+    #expect(sent.map { $0["type"] as? String } == ["hello", "get_lists", "authenticate"])
+}
+
 /// The newer list names node 03 with another key, so the node is refused although the older one proved it.
 @Test(.timeLimit(.minutes(1))) func nodeConnectionRefusesANodeThatNewerListsDrop() async throws {
     let vectors = try ConnectVectors(), directory = temporaryDirectory()
