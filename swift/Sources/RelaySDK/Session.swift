@@ -53,7 +53,7 @@ private struct Stream {
     /// Frames received ahead of sequence `delivered`, the next to deliver.
     var buffered: [UInt64: Data] = [:], delivered: UInt64 = 0
     /// When an acknowledgement last covered new frames, and how long the last ones took to do so.
-    var progressAt: Instant?, waits: [Duration] = []
+    var progressAt: Instant?, waits: [Wait] = []
     /// Times that the oldest frame was sent again since then.
     var misses = 0
 }
@@ -333,7 +333,8 @@ public actor RelayPairSession {
 
     private func resendWait(for live: LiveSession) -> Duration {
         guard live.early else { return resendAtMostAfter }
-        return resendAfter(trip: fastest.flatMap { trips[$0]?.min() }, waits: stream.waits, misses: stream.misses)
+        return resendAfter(trip: fastest.flatMap { trips[$0]?.min() }, waits: stream.waits, misses: stream.misses,
+                           bytes: stream.unacknowledged.first?.body.count ?? 0)
     }
 
     /// When the oldest frame is due again unless an acknowledgement makes progress first.
@@ -524,7 +525,8 @@ public actor RelayPairSession {
             ? arrivedCopy(first.copies, through: beat.nodeID, beat.counter) : nil
         // A resend may have waited behind frames that were lost anyway.
         if let copy, !copy.resend {
-            stream.waits = stream.waits.suffix(keptWaits - 1) + [now - max(copy.at, stream.progressAt ?? copy.at)]
+            let time = now - max(copy.at, stream.progressAt ?? copy.at)
+            stream.waits = stream.waits.suffix(keptWaits - 1) + [Wait(time: time, bytes: first.body.count)]
         }
         (stream.progressAt, stream.misses) = (now, 0)
         guard let copy, copy.resend, last.copies.last?.resend == true else { return }

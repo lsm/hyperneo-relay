@@ -183,95 +183,214 @@
       ],
       "resend_after": [
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 5000,
           "trip_ms": null,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 200,
           "trip_ms": 20,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 200,
           "trip_ms": 66,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 201,
           "trip_ms": 67,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 225,
           "trip_ms": 50,
-          "waits_ms": [
-            70,
-            72,
-            75
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 70
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 72
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 75
+            }
           ]
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 1572,
           "trip_ms": 50,
-          "waits_ms": [
-            70,
-            524,
-            75
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 70
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 524
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 75
+            }
           ]
         },
         {
+          "frame_bytes": 1000,
           "misses": 1,
           "resend_after_ms": 400,
           "trip_ms": 50,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 4,
           "resend_after_ms": 3200,
           "trip_ms": 50,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 5,
           "resend_after_ms": 5000,
           "trip_ms": 50,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 1200,
           "trip_ms": 400,
-          "waits_ms": [
-            90
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 90
+            }
           ]
         },
         {
+          "frame_bytes": 1000,
           "misses": 2,
           "resend_after_ms": 4800,
           "trip_ms": 400,
-          "waits_ms": [
-            90
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 90
+            }
           ]
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 5000,
           "trip_ms": 1667,
-          "waits_ms": []
+          "waits": []
         },
         {
+          "frame_bytes": 1000,
           "misses": 0,
           "resend_after_ms": 5000,
           "trip_ms": null,
-          "waits_ms": [
-            80
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 80
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1001,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": []
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 1,
+              "ms": 75
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 80
+            }
+          ]
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 32750,
+              "ms": 300
+            }
+          ]
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 900,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 32751,
+              "ms": 300
+            }
+          ]
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 1572,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 65502,
+              "ms": 524
+            },
+            {
+              "frame_bytes": 1,
+              "ms": 75
+            },
+            {
+              "frame_bytes": 1,
+              "ms": 75
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 1572,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 65502,
+              "ms": 524
+            }
           ]
         }
       ]

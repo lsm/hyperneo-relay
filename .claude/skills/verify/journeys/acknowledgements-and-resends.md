@@ -8,6 +8,7 @@ each command with `--e ts --p ts` and `--e swift --p swift`; they can go side by
 run=.claude/skills/verify/scripts/run.sh
 $run --mb 8 --mbit 5 --echoes 1                 # a queue longer than 5 seconds
 $run --mb 2 --mbit 1 --echoes 1                 # each chunk takes half a second to upload
+$run --mb 0.5 --mbit 0.3 --echoes 1             # the first chunk uploads long after the round trip
 $run --mb 4 --node-delays 300,400,350           # a round trip far above the 200 ms floor
 $run --mb 2 --drop-every 20 --from p            # single chunks get lost
 $run --mb 4 --stall-after 10                    # the node in use swallows most of the transfer

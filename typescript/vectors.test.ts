@@ -203,8 +203,9 @@ test("A3 messages are chunked at 65,502 bytes", () => {
 test("resends follow the measured waits, between 200 ms and 5 seconds, as in the vectors", () => {
   const { acknowledge_after_ms, resend_after, arrived_copy } = v1.session_layer.acknowledgement;
   assert.equal(acknowledgeAfter, acknowledge_after_ms);
-  for (const { trip_ms, waits_ms: waits, misses, resend_after_ms } of resend_after) {
-    assert.equal(resendAfter({ trip: trip_ms ?? Infinity, waits, misses }), resend_after_ms);
+  for (const { trip_ms, waits: timed, misses, frame_bytes: bytes, resend_after_ms } of resend_after) {
+    const waits = timed.map((wait: { ms: number; frame_bytes: number }) => ({ ms: wait.ms, bytes: wait.frame_bytes }));
+    assert.equal(resendAfter({ trip: trip_ms ?? Infinity, waits, misses, bytes }), resend_after_ms);
   }
   for (const { copies, node, counter, arrived } of arrived_copy) {
     const sent = copies.map((copy: { node: string; counter: number }) => ({ node: copy.node, counter: BigInt(copy.counter), at: 0, resend: false }));

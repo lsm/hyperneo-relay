@@ -272,7 +272,9 @@ private func sessionVectors() throws -> Fixture {
     #expect(!waits.isEmpty && !arrivals.isEmpty)
     for vector in waits {
         let wait = resendAfter(trip: (vector["trip_ms"] as? Int).map { .milliseconds($0) },
-                               waits: (vector["waits_ms"] as! [Int]).map { .milliseconds($0) }, misses: vector["misses"] as! Int)
+                               waits: (vector["waits"] as! [[String: Int]]).map {
+                                   Wait(time: .milliseconds($0["ms"]!), bytes: $0["frame_bytes"]!)
+                               }, misses: vector["misses"] as! Int, bytes: vector["frame_bytes"] as! Int)
         #expect(wait == .milliseconds(vector["resend_after_ms"] as! Int))
     }
     for vector in arrivals {

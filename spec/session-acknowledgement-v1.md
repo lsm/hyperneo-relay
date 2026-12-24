@@ -40,7 +40,11 @@ min(5000, max(200, 3 * longest) * 2^misses) milliseconds
   frame, counted only if a first copy arrived. It covers slow uploads, where
   frames queue for much longer than a round trip.
 - `misses` counts the resends since an acknowledgement last covered new frames.
-- With no round trip measured yet, the timer runs for 5 seconds.
+- With no round trip measured yet, the timer runs for 5 seconds. It also does
+  while the oldest frame carries more than 1,000 bytes and none of the last three
+  waits was for a frame at least half that size. A wait counts for the first
+  frame that the acknowledgement covered. Small frames say nothing about how long
+  a large one takes to upload.
 
 A node forwards in order, and an early heartbeat returns through the node that
 brought the data. So the copy that arrived is the last one sent through that

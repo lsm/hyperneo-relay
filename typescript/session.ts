@@ -2,7 +2,7 @@ import { relayCrypto } from "./crypto.ts";
 import { chunks, closeFrame, dataFrame, decideGeneration, earlyFrame, echoFrame, heartbeatFrame, none, readHeartbeat } from "./frames.ts";
 import { createNoise } from "./noise.ts";
 import type { RelayCoreClient } from "./requests.ts";
-import { acknowledgeAfter, arrivedCopy, resendAfter, resendAtMostAfter, type Copy } from "./resend.ts";
+import { acknowledgeAfter, arrivedCopy, resendAfter, resendAtMostAfter, type Copy, type Wait } from "./resend.ts";
 import type { RelayPair, RelayRoutes } from "./routes.ts";
 
 const { beginSessionV1, replySessionV1 } = relayCrypto(createNoise);
@@ -67,7 +67,7 @@ class Stream {
   delivered = -1;
   /** When an acknowledgement last covered new frames, and how long the last ones took to do so. */
   progressAt = -Infinity;
-  waits: number[] = [];
+  waits: Wait[] = [];
   /** Times that the oldest frame was sent again since then. */
   misses = 0;
 
@@ -319,8 +319,9 @@ export class RelaySession {
 
   #resendAfter(live: Session) {
     if (!live.early) return resendAtMostAfter;
-    const { waits, misses } = this.#stream;
-    return resendAfter({ trip: Math.min(...this.#trips.get(this.#fastest ?? "") ?? []), waits, misses });
+    const { waits, misses, unacknowledged } = this.#stream;
+    const [oldest] = unacknowledged.values();
+    return resendAfter({ trip: Math.min(...this.#trips.get(this.#fastest ?? "") ?? []), waits, misses, bytes: oldest?.body.length ?? 0 });
   }
 
   #beat(now: number) {
@@ -512,7 +513,9 @@ export class RelaySession {
     if (!covered.length) return;
     const copy = beat.counter === none || !node ? undefined : arrivedCopy(covered[0].copies, node, beat.counter);
     // A resend may have waited behind frames that were lost anyway.
-    if (copy && !copy.resend) stream.waits = [...stream.waits.slice(1 - keptWaits), now - Math.max(copy.at, stream.progressAt)];
+    if (copy && !copy.resend) {
+      stream.waits = [...stream.waits.slice(1 - keptWaits), { ms: now - Math.max(copy.at, stream.progressAt), bytes: covered[0].body.length }];
+    }
     [stream.progressAt, stream.misses] = [now, 0];
     if (!copy?.resend || !covered.at(-1)!.copies.at(-1)?.resend) return;
     // Only resends got through, so the frames sent before them were probably lost too. Each lets two more go.
