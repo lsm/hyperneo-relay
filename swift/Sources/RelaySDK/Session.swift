@@ -399,9 +399,11 @@ public actor RelayPairSession {
         envelope(reply.message2, .handshake, through: target)
         // P sends no data before it has our offer, so that goes along, once per node. The generation can change only
         // when a session starts, which drops the other candidates, or while the live one is undecided.
-        guard session !== live, live?.decided ?? true, !session.sent.values.contains(where: { $0.nodeID == nodeID }),
-              let offer = try? session.transport.seal(status(nodeID, counter: none, offered: stream.generation).frame).first
+        guard session !== live, live?.decided ?? true, !session.sent.values.contains(where: { $0.nodeID == nodeID })
         else { return }
+        // Sealing fails once P took too long to confirm these keys.
+        guard let offer = try? session.transport.seal(status(nodeID, counter: none, offered: stream.generation).frame).first
+        else { return drop(session) }
         session.sent[uint64(offer, at: 0)] = (nodeID, now)
         envelope(offer, .data, through: target)
     }
