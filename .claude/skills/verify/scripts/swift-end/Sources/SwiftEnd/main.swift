@@ -110,7 +110,7 @@ actor End {
 nonisolated func run() async throws {
     var lines = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
     let fixture = try JSONDecoder().decode([String: String].self, from: Data(try await lines.next()!.utf8)).mapValues(bytes)
-    let directory = FileManager.default.temporaryDirectory.appending(path: "relay-end-\(UUID())")
+    let directory = URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory)
     let store = try RelayListStore(directory: directory, trusted: [fixture["core_key"]!], snapshot: fixture["node_list"]!)
     _ = try store.updateRevocations(fixture["revocations"]!)
     var dialing = RelayDialing()
@@ -130,7 +130,6 @@ nonisolated func run() async throws {
     }
     await end.close()
     await routes.close()
-    try? FileManager.default.removeItem(at: directory)
 }
 
 try await run()

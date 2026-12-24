@@ -1,13 +1,11 @@
 // One end of a pair on the packed TypeScript SDK. two-ends.ts starts it. SwiftEnd is the same program in Swift.
+// Its argument is an empty directory for the SDK, which two-ends.ts deletes.
 // The first input line is the fixture. Each later line is one command, answered with one line:
 //   {"op":"echo","count":5}                 sends single bytes that the peer returns
 //   {"op":"bulk","bytes":N,"window":W}      sends N bytes with at most W (plus a chunk) unacknowledged. Each chunk
 //                                           follows its number in 4 bytes, so no two messages are the same
 //   {"op":"receive","bytes":N}              answers once N more bytes of bulk data have arrived
 import { createHash, createPrivateKey } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { RelayListStore, RelayRoutes, RelaySession } from "hyperneo-relay";
 
@@ -18,9 +16,7 @@ const answer = (message: object) => { process.stdout.write(JSON.stringify(messag
 const fixture = JSON.parse((await lines.next()).value);
 const bytes = (name: string) => Buffer.from(fixture[name], "hex");
 
-const directory = mkdtempSync(join(tmpdir(), "relay-end-"));
-process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
-const store = new RelayListStore(directory, { trusted: [bytes("core_key")], snapshot: bytes("node_list") });
+const store = new RelayListStore(process.argv[2]!, { trusted: [bytes("core_key")], snapshot: bytes("node_list") });
 store.updateRevocations(bytes("revocations"));
 const key = createPrivateKey({ format: "der", type: "pkcs8",
   key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), bytes("signing_seed")]) });

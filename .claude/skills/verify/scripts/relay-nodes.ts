@@ -20,8 +20,9 @@ export type Shape = {
 /** Envelopes and bytes one end sent. Lost ones count, since they used its upload. */
 export type Sent = { envelopes: number; bytes: number; large: number; lost: number };
 
-/** Only full data chunks are larger. The nodes cannot read frames, so the size is what tells them apart. */
-const largeEnvelope = 1_000;
+/** Only full data chunks are larger. The nodes cannot read frames, so the size is what tells them apart.
+ * A certificate frame, sent five seconds after the start, is about 3,600 bytes. */
+const largeEnvelope = 65_000;
 
 const sha = (name: string, ...parts: Uint8Array[]) => createHash(name).update(Buffer.concat(parts)).digest();
 const text = (value: string) => Buffer.from(value);

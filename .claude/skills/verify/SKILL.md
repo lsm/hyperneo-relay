@@ -50,6 +50,7 @@ something, or it takes over 60 seconds. The timings are printed, not judged.
 Runs can go side by side.
 
 - `tripMs` is an echo's round trip; `acknowledgedMs` is how long `send` took to return.
+- `chunks`, `chunksSent` and `lost` count full chunks, not a shorter last one.
 - `chunksSent` above `chunks` plus `lost` means chunks were resent without need.
 - `stalledMs` is how long the sender waited on a full window.
 - `first-echo` near 5 seconds only means that E connected after P's first handshake message.

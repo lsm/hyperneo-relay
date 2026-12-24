@@ -3,6 +3,9 @@
 // Fails if anything is missing, reordered or refused. Run it through run.sh, which builds both ends.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { startRelay, type Side } from "./relay-nodes.ts";
@@ -24,12 +27,13 @@ const relay = await startRelay({ delay: { e: Number(values["delay-e"]), p: Numbe
 
 function start(side: Side) {
   const [command, ...args] = commands(process.env[side === "e" ? "E_OUT" : "P_OUT"]!)[values[side]!];
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+  const directory = mkdtempSync(join(tmpdir(), "relay-end-"));
+  const child = spawn(command, [...args, directory], { stdio: ["pipe", "pipe", "inherit"] });
   const answers = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const write = (message: object) => child.stdin.write(JSON.stringify(message) + "\n");
   child.stdin.on("error", () => {});
   write(relay.fixture(side));
-  return { child, async ask(message: object) {
+  return { child, directory, async ask(message: object) {
     write(message);
     const { value, done } = await answers.next();
     if (done) throw new Error(`end ${side} stopped`);
@@ -44,7 +48,10 @@ const deadline = setTimeout(() => finish(["timed out after 60 seconds"]), 60_000
 
 function finish(problems: string[]): never {
   clearTimeout(deadline);
-  for (const { child } of Object.values(ends)) child.kill();
+  for (const { child, directory } of Object.values(ends)) {
+    child.kill("SIGKILL");
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
+  }
   relay.close();
   problems.push(...relay.problems);
   for (const problem of problems) console.log(`problem: ${problem}`);
@@ -68,7 +75,7 @@ try {
   const after = relay.sent[sender];
   const chunks = Math.ceil(total / chunkSize);
   console.log(JSON.stringify({ step: "bulk", from: sender, bytes: total, ms: round(ms), lineRateMs: round(total * 8 / (mbit * 1_000)),
-    acknowledgedMs: round(settledMs), chunks, chunksSent: after.large - before.large, lost: after.lost - before.lost,
+    acknowledgedMs: round(settledMs), chunks: Math.floor(total / chunkSize), chunksSent: after.large - before.large, lost: after.lost - before.lost,
     extraBytesPct: +((after.bytes - before.bytes) / total * 100 - 100).toFixed(1), stalls, stalledMs: round(stalledMs) }));
 
   const expected = createHash("sha256");
