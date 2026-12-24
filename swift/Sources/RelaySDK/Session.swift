@@ -9,6 +9,12 @@ private let unroutedFor = Duration.seconds(60)
 private let silentFor = Duration.seconds(20)
 private let keepOldFor = Duration.seconds(10)
 private let recent = Duration.seconds(15)
+// Every third heartbeat, since a path's delay changes slowly.
+private let echoAfter = every * 2.5
+// A node that has missed a heartbeat gets no new data.
+private let quietAfter = every * 1.5
+// The lowest of these hides delay from a passing queue.
+private let keptTrips = 3
 private let maxFrames = 1_024
 private let maxCandidatesPerNode = 2
 
@@ -48,6 +54,7 @@ private struct Stream {
 private final class LiveSession {
     let transport: RelaySession, reply: Reply?
     var sent: [UInt64: (nodeID: Data, at: Instant)] = [:], received: [Data: [(counter: UInt64, at: Instant)]] = [:]
+    var echoedAt: [Data: Instant] = [:]
     /// Our stream generation when the session started. Every heartbeat on it repeats this.
     var offered = none
     /// The peer's offer arrived, so both ends agree on the stream. No data moves before that.
@@ -112,6 +119,10 @@ public actor RelayPairSession {
     private var candidates: [LiveSession] = []
     private var attempt: Attempt?
     private var queue: [Outgoing] = []
+    /// The last round trips to the peer through each node.
+    private var trips: [Data: [Duration]] = [:]
+    /// The node that carries our data.
+    private var fastest: Data?
     /// When the next heartbeat or message 1 is due. Nil means now.
     private var beatAt: Instant?, unroutedAt: Instant?
     private var timer: Task<Void, any Error>?
@@ -272,12 +283,10 @@ public actor RelayPairSession {
             for frame in queue.prefix(room) { frame.message.started = true }
             stream.unacknowledged += queue.prefix(room)
             queue.removeFirst(room)
-            let targets = targets
             for index in stream.unacknowledged.indices {
                 let frame = stream.unacknowledged[index]
                 if frame.sentAt.map({ $0 + every <= now }) ?? true {
-                    let another = frame.sentAt == nil ? nil : targets.first { $0.twoWay && $0.nodeID != frame.nodeID }
-                    let chosen = another.map { [$0] } ?? preferred(of: targets, for: live)
+                    let chosen = chosenTargets(for: live, resending: frame.sentAt == nil ? nil : frame)
                     stream.unacknowledged[index].sentAt = now
                     stream.unacknowledged[index].nodeID = chosen.count == 1 ? chosen[0].nodeID : nil
                     transmit(dataFrame(stream.acknowledged + UInt64(index), frame.body), to: chosen)
@@ -421,13 +430,15 @@ public actor RelayPairSession {
                 stream.acknowledged += UInt64(done.count)
                 for frame in done where frame.last { frame.message.done(.success(())) }
             }
-            let sent = session === live ? session.sent[beat.counter] : nil
-            routes.assumeIsolated {
-                if let sent, sent.nodeID == nodeID, beat.nodeID == nodeID {
-                    $0.acknowledged(RelayAcknowledgement(sentAt: sent.at, receivedAt: now), credentialID: pair.credential,
-                                    nodeID: nodeID)
-                }
-                $0.seekList(beat.nodeListSequence, from: nodeID)
+            if beat.nodeID == nodeID { _ = acknowledged(beat.counter, from: nodeID, in: session, at: now) }
+            routes.assumeIsolated { $0.seekList(beat.nodeListSequence, from: nodeID) }
+            if session === live, session.echoedAt[nodeID].map({ now - $0 >= echoAfter }) ?? true, let target = target(nodeID) {
+                session.echoedAt[nodeID] = now
+                transmit(echoFrame(counter), to: [target])
+            }
+        } else if frame.first == 5, frame.count == 9 {
+            if let sentAt = acknowledged(uint64(frame, at: 1), from: nodeID, in: session, at: now) {
+                trips[nodeID] = (trips[nodeID] ?? []).suffix(keptTrips - 1) + [now - sentAt]
             }
         } else if frame == closeFrame {
             drop(session)
@@ -439,14 +450,40 @@ public actor RelayPairSession {
 
     private func target(_ nodeID: Data) -> Target? { targets.first { $0.nodeID == nodeID } }
 
-    /// The node the peer was last heard on, or every node.
-    private func preferred(of targets: [Target], for live: LiveSession) -> [Target] {
-        targets.first { $0.nodeID == live.heard }.map { [$0] } ?? targets
+    /// Records that the peer received this counter through the node it was sent through. Returns when it was sent.
+    private func acknowledged(_ counter: UInt64, from nodeID: Data, in session: LiveSession, at now: Instant) -> Instant? {
+        guard session === live, let sent = session.sent[counter], sent.nodeID == nodeID else { return nil }
+        routes.assumeIsolated {
+            $0.acknowledged(RelayAcknowledgement(sentAt: sent.at, receivedAt: now), credentialID: pair.credential,
+                            nodeID: nodeID)
+        }
+        return sent.at
+    }
+
+    /// Where to send a frame: the node with the shortest round trip, or for a resend another two-way node.
+    /// Both ends time the same path, so they choose alike. Until a peer answers with echoes, the node it was last
+    /// heard on, or every node.
+    private func chosenTargets(for live: LiveSession, resending frame: Outgoing? = nil) -> [Target] {
+        let now = dialing.now(), targets = targets
+        let timed = targets.compactMap { target -> (target: Target, trip: Duration)? in
+            guard target.twoWay, let heardAt = live.received[target.nodeID]?.last?.at, now - heardAt < quietAfter,
+                  let trip = trips[target.nodeID]?.min() else { return nil }
+            return (target, trip)
+        }.sorted { $0.trip < $1.trip }
+        if let frame, let another = (timed.map(\.target) + targets).first(where: { $0.twoWay && $0.nodeID != frame.nodeID }) {
+            return [another]
+        }
+        guard let best = timed.first else { return targets.first { $0.nodeID == live.heard }.map { [$0] } ?? targets }
+        // Only a clear difference moves the pair, so nodes that are about as fast do not take turns.
+        let limit = max(best.trip + .milliseconds(20), best.trip * 1.25)
+        let chosen = timed.first { $0.target.nodeID == fastest && $0.trip <= limit } ?? best
+        fastest = chosen.target.nodeID
+        return [chosen.target]
     }
 
     /// Sends a certificate frame for the routes, which repeat one dropped here. A session starts with a heartbeat.
     private func send(frame: Data) {
-        if let live, !live.sent.isEmpty { transmit(frame, to: preferred(of: targets, for: live)) }
+        if let live, !live.sent.isEmpty { transmit(frame, to: chosenTargets(for: live)) }
     }
 
     private func heartbeat(through target: Target) {

@@ -9,7 +9,7 @@ offering the relay.
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.2")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.3")
 ```
 
 and depend on the `RelaySDK` product. The Noise bridge ships as a prebuilt
@@ -130,6 +130,9 @@ objects end by themselves. Call `close()` to abandon a pairing.
 adds an active pair to `routes` and runs its encrypted session over every node
 that routes it. Keep a reference to it. `send(_:)` returns once the peer's
 application has the whole message, which comes with the peer's next heartbeat.
+Data goes through the two-way node with the shortest round trip, which each end
+times from the peer's echo of a heartbeat, and moves only for a clear difference.
+With a peer older than 0.3.3 it goes through the node the peer was last heard on.
 `submit(_:done:)` queues a message behind those already queued and returns at
 once, so several messages can go out in order without waiting; `done` gets what
 `send(_:)` would return or throw. `onData` receives the peer's chunks in order,

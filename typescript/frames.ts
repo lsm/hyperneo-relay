@@ -6,6 +6,14 @@ export const none = 2n ** 64n - 1n;
 /** Ends the session whose keys sealed it. */
 export const closeFrame = Buffer.of(4);
 
+/** Returns a heartbeat's counter at once through the node it came through, so that the peer can time the round trip. */
+export function echoFrame(counter: bigint) {
+  const frame = Buffer.alloc(9);
+  frame[0] = 5;
+  frame.writeBigUInt64BE(counter, 1);
+  return frame;
+}
+
 export type Heartbeat = {
   nodeId: Uint8Array;
   /** Highest counter received through this node in the last 15 seconds. */
