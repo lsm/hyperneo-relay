@@ -3,7 +3,7 @@ import { createHash, createPrivateKey, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { relayCrypto } from "./crypto.ts";
-import { chunks, closeFrame, dataFrame, decideGeneration, heartbeatFrame, readHeartbeat } from "./frames.ts";
+import { chunks, closeFrame, dataFrame, decideGeneration, echoFrame, heartbeatFrame, readHeartbeat } from "./frames.ts";
 import { createNoise } from "./noise.ts";
 import { beginPair, replyPair } from "./index.ts";
 
@@ -176,6 +176,7 @@ test("A3 data, heartbeat and close frames match the reference bytes", () => {
   assert.deepEqual(heartbeatFrame(fields), bytes(heartbeat));
   assert.deepEqual(readHeartbeat(bytes(heartbeat)), fields);
   assert.deepEqual(closeFrame, bytes(close));
+  assert.deepEqual(echoFrame(0x0102030405060708n), bytes("050102030405060708"));
 });
 
 test("A3 both ends decide on the reference generation, and keep theirs only to continue", () => {

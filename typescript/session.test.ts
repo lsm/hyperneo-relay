@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
+import { test, type TestContext } from "node:test";
+import { createNoise } from "./noise.ts";
+import type { RelayRoutes } from "./routes.ts";
+import { twoWayUntil, type Acknowledgement } from "./selection.ts";
+import { RelaySession } from "./session.ts";
+
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const publicKey = (seed: Uint8Array) => createPublicKey(createPrivateKey({ format: "der", type: "pkcs8",
+  key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), seed]) }))
+  .export({ format: "der", type: "spki" }).subarray(-32);
+
+/** A node's delay to each end in milliseconds. A stalled node keeps its connections but forwards nothing. */
+type Node = { e: number; p: number; stalled?: boolean };
+type Receive = (nodeId: Uint8Array, kind: number, payload: Uint8Array) => void;
+
+/** Runs both ends of a pair over simulated nodes, on a clock the test moves. */
+async function connect(t: TestContext, nodes: Node[]) {
+  // The first handshake loads Noise in real time, which the test's clock would outrun.
+  (await createNoise({ staticSeed: randomBytes(32), initiator: false, body: randomBytes(96) })).close();
+  let now = 1_000;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const run = async (milliseconds: number) => {
+    for (const end = now + milliseconds; now < end;) {
+      now++;
+      t.mock.timers.tick(1);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+
+  const ids = nodes.map((_, i) => Buffer.alloc(32, i + 1));
+  const receivers: Record<string, Receive> = {};
+  const record = randomBytes(224);
+  const [e, p] = [record.subarray(32, 64), record.subarray(64, 96)];
+  const seeds = { e: randomBytes(32), p: randomBytes(32) };
+  const pairSecret = randomBytes(32);
+  const start = (own: "e" | "p", peer: "e" | "p") => {
+    const evidence = new Map<string, Acknowledgement[]>();
+    /** The node each data message left through. */
+    const used: number[] = [];
+    const received: string[] = [];
+    const routes = {
+      nodeListSequence: 0n,
+      addPair: ({ receive }: { receive: Receive }) => { receivers[own] = receive; },
+      routes: () => ids.map((nodeId, i) => ({
+        nodeId, twoWay: twoWayUntil({ evidence: evidence.get(hex(nodeId)) }, now) > now,
+        send(envelope: Uint8Array) {
+          if (envelope.length > 1_000) used.push(i);
+          const { e, p, stalled } = nodes[i];
+          if (!stalled) setTimeout(() => receivers[peer]?.(nodeId, envelope[64], envelope.subarray(72)), e + p);
+        },
+      })),
+      acknowledged(_: Uint8Array, nodeId: Uint8Array, one: Acknowledgement) { evidence.set(hex(nodeId), [one]); },
+      forgetEvidence() { evidence.clear(); },
+      seekList() {},
+      receiveCertificate() {},
+    } as unknown as RelayRoutes;
+    const session = new RelaySession(routes, { record, peerCertificate: own === "e" ? p : e, savePeerCertificate() {},
+      staticSeed: seeds[own], peer: publicKey(seeds[peer]), pairSecret,
+      onData: chunk => { received.push(String.fromCharCode(chunk[0])); } });
+    t.after(() => session.close());
+    const send = (text: string) => { session.send(Buffer.alloc(1_000, text)).catch(() => {}); };
+    return { send, used, received };
+  };
+  return { e: start("e", "p"), p: start("p", "e"), run };
+}
+
+test("both ends send through the node with the lowest total delay to the two ends", async t => {
+  // Node 0 is nearest to E and node 2 is nearest to P, but node 1 has the shortest whole path.
+  const { e, p, run } = await connect(t, [{ e: 5, p: 200 }, { e: 40, p: 30 }, { e: 180, p: 5 }]);
+  await run(1_000);
+  for (let i = 0; i < 20; i++) {
+    e.send("e");
+    p.send("p");
+    await run(1_700);
+  }
+  assert.deepEqual([new Set(e.used), new Set(p.used)], [new Set([1]), new Set([1])]);
+  assert.deepEqual([e.received.length, p.received.length], [20, 20]);
+});
+
+test("a small difference does not move the pair, and a clear one does", async t => {
+  const nodes: Node[] = [{ e: 50, p: 50 }, { e: 100, p: 100 }];
+  const { e, run } = await connect(t, nodes);
+  const nodeAfter = async (milliseconds: number) => {
+    await run(milliseconds);
+    e.send("e");
+    return e.used.at(-1);
+  };
+  assert.equal(await nodeAfter(1_000), 0);
+  nodes[1] = { e: 46, p: 46 };
+  assert.equal(await nodeAfter(60_000), 0);
+  nodes[1] = { e: 20, p: 20 };
+  assert.equal(await nodeAfter(60_000), 1);
+  nodes[1] = { e: 54, p: 54 };
+  assert.equal(await nodeAfter(60_000), 1);
+});
+
+test("a stalled node loses the pair to the next fastest one, which delivers what it held", async t => {
+  const nodes: Node[] = [{ e: 100, p: 100 }, { e: 10, p: 10 }, { e: 40, p: 40 }];
+  const { e, p, run } = await connect(t, nodes);
+  await run(1_000);
+  e.send("a");
+  await run(5_000);
+  nodes[1].stalled = true;
+  e.send("b");
+  await run(10_000);
+  e.send("c");
+  await run(1_000);
+  assert.deepEqual(e.used, [1, 1, 2, 2]);
+  assert.deepEqual(p.received, ["a", "b", "c"]);
+});

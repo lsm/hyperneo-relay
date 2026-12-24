@@ -233,6 +233,7 @@ private func sessionVectors() throws -> Fixture {
     #expect(fields.frame == heartbeat)
     #expect(Heartbeat(heartbeat) == fields)
     #expect(closeFrame == frames.bytes("close"))
+    #expect(echoFrame(0x0102030405060708) == Data([5, 1, 2, 3, 4, 5, 6, 7, 8]))
 }
 
 @Test func sessionBothEndsDecideOnTheA3GenerationAndKeepTheirsOnlyToContinue() throws {

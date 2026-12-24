@@ -1,5 +1,5 @@
 import { relayCrypto } from "./crypto.ts";
-import { chunks, closeFrame, dataFrame, decideGeneration, heartbeatFrame, none, readHeartbeat } from "./frames.ts";
+import { chunks, closeFrame, dataFrame, decideGeneration, echoFrame, heartbeatFrame, none, readHeartbeat } from "./frames.ts";
 import { createNoise } from "./noise.ts";
 import type { RelayCoreClient } from "./requests.ts";
 import type { RelayPair, RelayRoutes } from "./routes.ts";
@@ -12,6 +12,12 @@ const unroutedFor = 60_000;
 const silentFor = 20_000;
 const keepOldFor = 10_000;
 const recent = 15_000;
+// Every third heartbeat, since a path's delay changes slowly.
+const echoAfter = 2.5 * every;
+// A node that has missed a heartbeat gets no new data.
+const quietAfter = 1.5 * every;
+// The lowest of these hides delay from a passing queue.
+const keptTrips = 3;
 const maxFrames = 1_024;
 const maxCandidatesPerNode = 2;
 
@@ -66,6 +72,7 @@ class Session {
   readonly reply?: Reply;
   readonly sent = new Map<bigint, { node: string; at: number }>();
   readonly received = new Map<string, { counter: bigint; at: number }[]>();
+  readonly echoedAt = new Map<string, number>();
   /** Our stream generation when the session started. Every heartbeat on it repeats this. */
   offered = none;
   /** The peer's offer arrived, so both ends agree on the stream. No data moves before that. */
@@ -101,6 +108,10 @@ export class RelaySession {
   #attempt?: Attempt;
   #answers = Promise.resolve();
   #queue: Outgoing[] = [];
+  /** The last round trips to the peer through each node, in milliseconds. */
+  readonly #trips = new Map<string, number[]>();
+  /** The node that carries our data. */
+  #fastest?: string;
   #beatAt = 0;
   #unroutedAt?: number;
   #timer?: ReturnType<typeof setTimeout>;
@@ -414,19 +425,48 @@ export class RelaySession {
           if (last) message.resolve();
         }
       }
-      const acknowledged = session.sent.get(beat.counter);
-      if (session === this.#live && acknowledged?.node === node && hex(beat.nodeId) === node) {
-        this.#routes.acknowledged(this.#credential, nodeId, { sentAt: acknowledged.at, receivedAt: now });
-      }
+      if (hex(beat.nodeId) === node) this.#acknowledged(session, nodeId, beat.counter, now);
       this.#routes.seekList(nodeId, beat.nodeListSequence);
+      if (session === this.#live && now - (session.echoedAt.get(node) ?? -Infinity) >= echoAfter) {
+        session.echoedAt.set(node, now);
+        this.#transmit(echoFrame(counter), [{ nodeId }]);
+      }
+    } else if (frame[0] === 5 && frame.length === 9) {
+      const sent = this.#acknowledged(session, nodeId, frame.readBigUInt64BE(1), now);
+      if (sent) this.#trips.set(node, [...(this.#trips.get(node) ?? []).slice(1 - keptTrips), now - sent.at]);
     } else if (frame[0] === closeFrame[0] && frame.length === 1) this.#drop(session);
   }
 
-  /** Where to send a frame: the node the peer was last heard on, or for a resend another two-way node. */
+  /** Records that the peer received this counter through the node it was sent through. Returns what was sent. */
+  #acknowledged(session: Session, nodeId: Uint8Array, counter: bigint, now: number) {
+    const sent = session.sent.get(counter);
+    if (session !== this.#live || sent?.node !== hex(nodeId)) return;
+    this.#routes.acknowledged(this.#credential, nodeId, { sentAt: sent.at, receivedAt: now });
+    return sent;
+  }
+
+  /**
+   * Where to send a frame: the node with the shortest round trip, or for a resend another two-way node.
+   * Both ends time the same path, so they choose alike. Until a peer answers with echoes, the node it was last heard on.
+   */
   #targets(live: Session, resend?: Outgoing) {
-    const routes = this.#routes.routes(this.#credential);
+    const now = performance.now();
+    const trips = new Map(this.#routes.routes(this.#credential).map(route => {
+      const node = hex(route.nodeId);
+      const heardAt = live.received.get(node)?.at(-1)?.at ?? -Infinity;
+      return [route, route.twoWay && now - heardAt < quietAfter ? Math.min(...this.#trips.get(node) ?? []) : Infinity];
+    }));
+    const routes = [...trips.keys()].sort((a, b) => trips.get(a) === trips.get(b) ? 0 : trips.get(a)! - trips.get(b)!);
     const another = resend && resend.sentAt > 0 && routes.find(route => route.twoWay && hex(route.nodeId) !== resend.node);
-    const target = another || routes.find(route => hex(route.nodeId) === live.heard);
+    if (another) return [another];
+    const on = (node?: string) => routes.find(route => hex(route.nodeId) === node);
+    const best = routes.length ? trips.get(routes[0])! : Infinity;
+    const current = on(this.#fastest);
+    // Only a clear difference moves the pair, so nodes that are about as fast do not take turns.
+    if (best < Infinity && (!current || trips.get(current)! > Math.max(best + 20, best * 1.25))) {
+      this.#fastest = hex(routes[0].nodeId);
+    }
+    const target = best < Infinity ? on(this.#fastest) : on(live.heard);
     return target ? [target] : routes;
   }
 

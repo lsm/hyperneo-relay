@@ -7,11 +7,11 @@ It is not published to npm. Each GitHub release carries the built package,
 including the Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.2/hyperneo-relay-0.3.2.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.3/hyperneo-relay-0.3.3.tgz
 ```
 
 In `package.json` that is
-`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.2/hyperneo-relay-0.3.2.tgz"`.
+`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.3/hyperneo-relay-0.3.3.tgz"`.
 
 ```ts
 import { beginPair, replyPair, RelayListStore, connectNode } from "hyperneo-relay";
@@ -83,18 +83,20 @@ pinned Noise dependency to Wasm), `npm run build` and `npm test`.
   core refuses this endpoint as revoked, and the SDK then stops asking. Never show a certificate, or
   the lack of one, as presence: it does not say whether the peer is online.
 - `RelaySession(routes, { record, peerCertificate, savePeerCertificate,
-  staticSeed, peer, pairSecret, onData, onRestart })` adds an active pair to `routes` and
-  runs its encrypted session over every node that routes it. `send(message)`
-  resolves once the peer's application has the whole message. `onData` receives
-  the peer's chunks in order, each once. Both continue when the SDK replaces the
-  session, which P does after 20 seconds without a frame from E. If either end
-  restarts, the stream starts over: a message that was sent but not acknowledged
-  rejects with `delivery_unknown`, because the peer may already have it.
-  `onRestart` runs when the stream starts over. Data before it may be partly
-  delivered, so an application that frames messages across chunks must reset
-  its parser and state there. Call
-  `close()` on revocation and before closing the routes. It also ends the peer's
-  session.
+  staticSeed, peer, pairSecret, onData, onRestart })` adds an active pair to
+  `routes` and runs its encrypted session over every node that routes it.
+  `send(message)` resolves once the peer's application has the whole message.
+  Data goes through the two-way node with the shortest round trip, which each
+  end times from the peer's echo of a heartbeat, and moves only for a clear
+  difference. With a peer older than 0.3.3 it goes through the node the peer was
+  last heard on. `onData` receives the peer's chunks in order, each once. Both
+  continue when the SDK replaces the session, which P does after 20 seconds
+  without a frame from E. If either end restarts, the stream starts over: a
+  message that was sent but not acknowledged rejects with `delivery_unknown`,
+  because the peer may already have it. `onRestart` runs when the stream starts
+  over. Data before it may be partly delivered, so an application that frames
+  messages across chunks must reset its parser and state there. Call `close()`
+  on revocation and before closing the routes. It also ends the peer's session.
 - `notify(coreClient, { message, sealed, storeTtl, wake })` on the inviter's
   session prepares a notice; call the returned function to send it. While a node
   is two-way for the pair, the peer's `onData` gets `message` and the core gets
