@@ -8,12 +8,13 @@ a user waits for when an app opens.
 run=.claude/skills/verify/scripts/run.sh
 $run --e ts --p swift --mb 1 --delay-e 40 --delay-p 60
 $run --e ts --p swift --mb 1 --delay-e 40 --delay-p 60 --stale-lists   # P was closed for five minutes
+$run --e ts --p swift --mb 1 --delay-e 40 --delay-p 60 --raised-floor  # P must read the node's lists first
 ```
 
-Repeat both with `--e swift --p ts`. Expect `PASS`, and `first-echo` of about 700
-in each: two round trips to a node (120 each) and two to the peer (200 each),
-plus about 70 of work. One more wait adds 120 or 200. A value near 5 seconds means
-that an early message got lost and was sent again.
+Repeat all three with `--e swift --p ts`. Expect `PASS`, and `first-echo` of about
+700 in the first two: two round trips to a node (120 each) and two to the peer
+(200 each), plus about 70 of work. The third has to wait for the lists, which adds
+120. A value near 5 seconds means that an early message got lost and was sent again.
 
 - The node's `ready` and `routed` and E's answer often arrive in one read, so
   these runs also cover an end that must not lose what follows `ready`.

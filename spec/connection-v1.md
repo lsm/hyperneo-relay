@@ -3,11 +3,11 @@
 This covers what an endpoint may send before it has an answer. The rest of the
 v1 connection and session layers is not published yet.
 
-- **Lists.** A client whose node list is valid, and that holds a revocation
-  list, need not wait for newer ones before it authenticates. It sends
-  `get_lists` and then `authenticate`. After `ready` it MUST check that the
-  newest list it holds still names the node with the key that signed the
-  challenge, and otherwise close the connection.
+- **Lists.** A client whose node list is valid, and whose revocation list meets
+  its certificate's revocation floor, need not wait for newer ones before it
+  authenticates. It sends `get_lists` and then `authenticate`. After `ready` it
+  MUST check that the newest list it holds still names the node with the key that
+  signed the challenge, and otherwise close the connection.
 - **Route and message 1.** A node handles the messages of one connection in
   order and closes the connection if it refuses `authenticate`. So a client MAY
   send `route`, and then P its first session handshake message, right behind

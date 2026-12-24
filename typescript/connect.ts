@@ -266,6 +266,15 @@ export function fetchNodeLists(store: RelayListStore, address: { host: string; p
   });
 }
 
+/** Whether the stored revocation list is recent enough to use this certificate. */
+function covers(store: RelayListStore, certificate: Uint8Array) {
+  try {
+    return !!store.revocationsFor(certificate);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Connects to a listed node: checks its signed challenge against the stored
  * node list, exchanges lists once before authentication, then authenticates.
@@ -281,7 +290,8 @@ export async function connectNode(store: RelayListStore, address: { host: string
       newer(challenge.node_list_seq, challenge.node_list_issued_at, held) ||
       BigInt(challenge.revocation_seq) > held.revocationSequence;
     // The node re-signs its lists every few minutes. Ours still prove it, and `ready` checks it against newer ones.
-    const usable = !!store.currentNodes && !!store.signedLists.revocations;
+    // A certificate renewed after a revocation can need the newer list first.
+    const usable = !!store.currentNodes && covers(store, endpoint.certificate);
     // A node with older lists asks right after its challenge (step 3) and refuses
     // authentication until it has current ones, so answer it first. A node that
     // never asks does not follow v1 (relay-node must set every -prelist-* limit);

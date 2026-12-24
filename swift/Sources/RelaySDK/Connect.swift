@@ -126,7 +126,8 @@ extension RelaySocket {
         var waiting = store.currentNodes == nil || ours.revocations == nil || theirs > held.version
             || theirRevocations > held.revocationSequence
         // The node re-signs its lists every few minutes. Ours still prove it, and `ready` checks it against newer ones.
-        let usable = store.currentNodes != nil && ours.revocations != nil
+        // A certificate renewed after a revocation can need the newer list first.
+        let usable = store.currentNodes != nil && (try? store.revocations(for: certificate)) != nil
         // A node with older lists asks right after its challenge and refuses authentication
         // until it has current ones, so answer it first. The timeout covers a node that never asks.
         var expected = ours.nodes != nil && held.version > theirs
