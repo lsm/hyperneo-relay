@@ -45,6 +45,8 @@ export type RelayPair = {
   send(frame: Uint8Array): void;
   /** A node newly routes the pair. */
   routed?(nodeId: Uint8Array): void;
+  /** Sends the first handshake message, if one is due, to a node that has yet to confirm the pair's route. */
+  opening?(send: (envelope: Uint8Array<ArrayBuffer>) => void): void;
   /** Takes the payload of an envelope from the peer. It is not authenticated. */
   receive?(nodeId: Uint8Array, kind: number, payload: Uint8Array): void;
 };
@@ -73,6 +75,9 @@ type PairState = RelayPair & {
   isE: boolean;
   selection: RelayNodeSelection;
   routes: Map<string, Route>;
+  /** The nodes the pair wants, and when to repeat a `route` that went out before the node was ready. */
+  wanted: Set<string>;
+  repeatAt: Map<string, number>;
   certificate: { sendAt: number; acknowledged: boolean };
   /** When the saved peer certificate expires, or 0 if it does not verify. */
   validUntil: number;
@@ -106,6 +111,8 @@ export class RelayRoutes {
   readonly #unwatch: () => void;
   /** Whether each node that answered a dial, or let it time out, refused this end's current certificate. */
   readonly #refusals = new Map<string, boolean>();
+  /** Nodes that got early messages and have not answered `ready` since. */
+  readonly #early = new Set<string>();
   #endpoint: RelayEndpoint;
   #validUntil: number;
   #asking = false;
@@ -133,7 +140,7 @@ export class RelayRoutes {
     if (pair.record.length !== 224 || own !== e && own !== p || endpointOf(pair.peerCertificate) !== peerId) {
       throw new Error("invalid_pair_record");
     }
-    this.#pairs.set(credential, { ...pair, peerId, isE: own === e, routes: new Map(),
+    this.#pairs.set(credential, { ...pair, peerId, isE: own === e, routes: new Map(), wanted: new Set(), repeatAt: new Map(),
       selection: new RelayNodeSelection(pair.record.subarray(0, 32)), certificate: { sendAt: 0, acknowledged: false },
       validUntil: this.#validity(pair.peerCertificate), askedAt: -Infinity, heard: false });
     this.#wake();
@@ -390,14 +397,13 @@ export class RelayRoutes {
       else request(link, link.notAfter, { type: "renew", certificate: hex(certificate) }, link);
     }
     for (const pair of this.#pairs.values()) {
-      const [eCert, pCert] = pair.isE ? [certificate, pair.peerCertificate] : [pair.peerCertificate, certificate];
+      const [eCert, pCert] = this.#certificates(pair);
       recheck(pair.validUntil);
       for (const route of pair.routes.values()) {
         // Without a valid certificate the connection stays open, so that E can hear P on it.
         if (this.#store.now > pair.validUntil) Object.assign(route, confirmed, { e: 0, p: 0, sendAt: 0 });
         else if (route.e === expiryOf(eCert) && route.p === expiryOf(pCert)) Object.assign(route, confirmed);
-        else request(route, Math.min(route.e, route.p),
-          { type: "route", record: hex(pair.record), e_cert: hex(eCert), p_cert: hex(pCert) }, route.link);
+        else request(route, Math.min(route.e, route.p), this.#request(pair), route.link);
       }
       next = Math.min(next, this.#place(pair, now));
       if (pair.certificate.sendAt <= now) {
@@ -417,13 +423,38 @@ export class RelayRoutes {
     if (next < Infinity) this.#timer = setTimeout(() => this.#update(), Math.ceil(next - now)).unref();
   }
 
+  #certificates(pair: PairState) {
+    const { certificate } = this.#endpoint;
+    return pair.isE ? [certificate, pair.peerCertificate] : [pair.peerCertificate, certificate];
+  }
+
+  #request(pair: PairState) {
+    const [e, p] = this.#certificates(pair).map(hex);
+    return { type: "route", record: hex(pair.record), e_cert: e, p_cert: p };
+  }
+
+  /**
+   * Sends what can go right behind `authenticate`: each pair's `route`, and P's first handshake message. Nothing if
+   * the last dial ended on them, since a node that closes with messages unread loses the error that says why.
+   */
+  #sendEarly(id: string, socket: WebSocket) {
+    if (this.#early.has(id)) return;
+    for (const pair of this.#pairs.values()) {
+      if (!pair.wanted.has(id) || this.#store.now > pair.validUntil) continue;
+      this.#early.add(id);
+      pair.repeatAt.set(id, performance.now() + resendAfter);
+      socket.send(JSON.stringify(this.#request(pair)));
+      pair.opening?.(envelope => socket.send(envelope));
+    }
+  }
+
   /** Dials and routes the pair's open windows. Returns when to look again. */
   #place(pair: PairState, now: number) {
     const list = this.#store.currentNodes;
     if (!list) return Infinity;
     const active = this.#active(pair).map(({ link, evidence }) => ({ id: link.id, signingKey: link.signingKey, evidence }));
     const { connect, retainedRoutes, nextCheckAt = Infinity } = pair.selection.select(now, list, active);
-    const wanted = new Set([...connect, ...retainedRoutes].map(node => hex(node.id)));
+    const wanted = pair.wanted = new Set([...connect, ...retainedRoutes].map(node => hex(node.id)));
     for (const id of pair.routes.keys()) if (!wanted.has(id)) pair.routes.delete(id);
     let next = nextCheckAt;
     for (const node of connect) {
@@ -431,7 +462,8 @@ export class RelayRoutes {
       const link = this.#links.get(id);
       if (!link) next = Math.min(next, this.#redial(node, now));
       else if (!pair.routes.has(id)) {
-        pair.routes.set(id, { link, e: 0, p: 0, evidence: [], sendAt: 0, stalled: false });
+        pair.routes.set(id, { link, e: 0, p: 0, evidence: [], sendAt: pair.repeatAt.get(id) ?? 0, stalled: false });
+        pair.repeatAt.delete(id);
         this.#wake();
       }
     }
@@ -480,15 +512,17 @@ export class RelayRoutes {
     const endpoint = this.#endpoint;
     const { signal } = this.#abort;
     this.#dialAt.set(id, Infinity);
+    const plain = this.#early.has(id);
+    for (const pair of this.#pairs.values()) pair.repeatAt.delete(id);
     try {
-      const { socket, nodeId } = await connectNode(this.#store, node, endpoint, { open: this.#options.open, signal });
+      const { socket, nodeId, rest } = await connectNode(this.#store, node, endpoint, { open: this.#options.open, signal,
+        early: (nodeId, socket) => { if (hex(nodeId) === id) this.#sendEarly(id, socket); } });
       if (signal.aborted || hex(nodeId) !== id) {
         socket.close();
         throw new Error("unknown_node");
       }
       const link: Link = { id: nodeId, signingKey: node.signingKey, socket, notAfter: expiryOf(endpoint.certificate),
         sendAt: 0, stalled: false };
-      socket.binaryType = "arraybuffer";
       socket.addEventListener("message", event => this.#receive(link, event.data));
       socket.addEventListener("close", () => {
         this.#links.delete(id);
@@ -499,9 +533,15 @@ export class RelayRoutes {
         this.#wake();
       }, { once: true });
       this.#links.set(id, link);
+      this.#early.delete(id);
+      this.#update(); // Creates the routes that these messages belong to.
+      for (const data of rest) this.#receive(link, data);
     } catch (error) {
-      this.#dialAt.set(id, performance.now() + resendAfter);
-      if (endpoint === this.#endpoint) this.#refusals.set(id, error instanceof Error && error.message === "certificate_invalid");
+      const refused = error instanceof Error && error.message === "certificate_invalid";
+      // A dial that ended on early messages is repeated at once without them.
+      const again = !refused && !plain && this.#early.has(id);
+      this.#dialAt.set(id, performance.now() + (again ? 0 : resendAfter));
+      if (endpoint === this.#endpoint) this.#refusals.set(id, refused);
     }
     this.#wake();
   }

@@ -20,10 +20,10 @@ private struct ConnectVectors {
     }
 
     /// Re-signs the vector node list so node 03 carries the vector node's real signing key.
-    func nodeList(issuedAt: Int64) throws -> Data {
+    func nodeList(issuedAt: Int64, proved: Bool = true) throws -> Data {
         var body = decodeFixtureHex(core.named("node list").expected)
         let id = try #require(body.range(of: Data(repeating: 3, count: 32) + Data(repeating: 4, count: 32)))
-        body.replaceSubrange(id.lowerBound + 32..<id.upperBound, with: node.bytes("signing_public_key"))
+        if proved { body.replaceSubrange(id.lowerBound + 32..<id.upperBound, with: node.bytes("signing_public_key")) }
         for (offset, time) in [(8, issuedAt), (16, issuedAt + 86_400)] {
             body.replaceSubrange(offset..<offset + 8, with: withUnsafeBytes(of: time.bigEndian) { Data($0) })
         }
@@ -35,7 +35,8 @@ private struct ConnectVectors {
     }
 
     /// Plays the node side of the A2 vectors on loopback. Returns the result and every message the client sent.
-    func connect(_ store: RelayListStore, lists: String = "", asks: Bool = false,
+    /// With `early`, a `route` that follows `authenticate`, the node answers `get_lists` and `authenticate` only after it.
+    func connect(_ store: RelayListStore, lists: String = "", asks: Bool = false, early: Bool = false,
                  timeout: Duration = .seconds(10)) async throws -> (Result<Data, Error>, [NSDictionary]) {
         let (listener, ports, connections) = try loopback()
         defer { listener.cancel() }
@@ -43,8 +44,9 @@ private struct ConnectVectors {
         let port = try #require(try await portIterator.next())
         let url = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/connect"))
         let challenge = String(decoding: try JSONSerialization.data(withJSONObject: messages["challenge"].fields), as: UTF8.self)
-        let replies = ["hello": [challenge] + (asks ? [#"{"type":"get_lists"}"#] : []), "get_lists": [lists],
-                       "authenticate": [#"{"type":"ready"}"#]]
+        let route = #"{"type":"route"}"#, ready = #"{"type":"ready"}"#
+        let replies = ["hello": [challenge] + (asks ? [#"{"type":"get_lists"}"#] : []), "get_lists": early ? [] : [lists],
+                       "authenticate": early ? [] : [ready], "route": [lists, ready]]
         let server = Task {
             var iterator = connections.makeAsyncIterator(), sent: [Data] = []
             let connection = try #require(await iterator.next())
@@ -60,7 +62,8 @@ private struct ConnectVectors {
         let result: Result<Data, Error>
         do {
             let ready = try await RelaySocket.connect(to: url, store: store, certificate: certificate, signedBy: key,
-                                                      timeout: timeout, nonce: Data(repeating: 7, count: 32))
+                                                      timeout: timeout, nonce: Data(repeating: 7, count: 32),
+                                                      early: { _ in early ? [.string(route)] : [] })
             ready.socket.close()
             result = .success(ready.nodeID)
         } catch { result = .failure(error) }
@@ -98,6 +101,41 @@ private func listsMessage(_ nodes: Data, _ revocations: Data, size: Int = 0) -> 
     for message in [expected, authenticate] {
         #expect(vectors.key.publicKey.isValidSignature(message.bytes("signature"), for: proof))
     }
+}
+
+@Test(.timeLimit(.minutes(1))) func nodeConnectionSendsWithoutWaitingForNewerListsOrReady() async throws {
+    let vectors = try ConnectVectors(), directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try vectors.store(directory, snapshot: vectors.nodeList(issuedAt: 1_800_000_000))
+    _ = try store.updateRevocations(vectors.revocations)
+    let lists = listsMessage(try vectors.nodeList(issuedAt: 1_800_000_300), vectors.revocations)
+    let (result, sent) = try await vectors.connect(store, lists: lists, early: true)
+    #expect(try result.get() == vectors.node.bytes("node_id"))
+    #expect(sent.map { $0["type"] as? String } == ["hello", "get_lists", "authenticate", "route"])
+    #expect(store.currentNodes?.issuedAt == 1_800_000_300)
+}
+
+/// A certificate renewed after a revocation needs the node's newer list before it can be used.
+@Test(.timeLimit(.minutes(1))) func nodeConnectionWaitsForTheListItsCertificateNeeds() async throws {
+    let vectors = try ConnectVectors(), directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let snapshot = try vectors.nodeList(issuedAt: 1_800_000_000), store = try vectors.store(directory, snapshot: snapshot)
+    let old = integer(UInt64(1)) + integer(Int64(1_800_000_000)) + Data(count: 12)
+    _ = try store.updateRevocations(vectors.testKey.sign(old, domain: "relay-v1/revocations\0"))
+    let (result, sent) = try await vectors.connect(store, lists: listsMessage(snapshot, vectors.revocations))
+    #expect(try result.get() == vectors.node.bytes("node_id"))
+    #expect(sent.map { $0["type"] as? String } == ["hello", "get_lists", "authenticate"])
+}
+
+/// The newer list names node 03 with another key, so the node is refused although the older one proved it.
+@Test(.timeLimit(.minutes(1))) func nodeConnectionRefusesANodeThatNewerListsDrop() async throws {
+    let vectors = try ConnectVectors(), directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try vectors.store(directory, snapshot: vectors.nodeList(issuedAt: 1_800_000_000))
+    _ = try store.updateRevocations(vectors.revocations)
+    let dropped = try vectors.nodeList(issuedAt: 1_800_000_300, proved: false)
+    let (result, _) = try await vectors.connect(store, lists: listsMessage(dropped, vectors.revocations), early: true)
+    #expect(throws: RelayError.unknownNode) { try result.get() }
 }
 
 @Test(.timeLimit(.minutes(1))) func nodeConnectionLimitsListsTo4MiB() async throws {

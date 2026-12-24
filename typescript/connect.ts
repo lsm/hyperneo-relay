@@ -21,11 +21,11 @@ function newer(sequence: unknown, issuedAt: unknown, held: { sequence: bigint; i
 
 /** Reads control messages in order. A message over 4 MiB or a binary frame before `ready` fails. */
 function inbox(socket: WebSocket) {
-  const queue: (string | Error)[] = [];
+  const queue: (string | ArrayBuffer | Error)[] = [];
   let wake = () => {};
-  const push = (item: string | Error) => { queue.push(item); wake(); };
-  const message = (event: MessageEvent) => push(typeof event.data === "string" && event.data.length <= maxLists
-    ? event.data : new Error("invalid_message"));
+  const push = (item: string | ArrayBuffer | Error) => { queue.push(item); wake(); };
+  const message = ({ data }: MessageEvent) =>
+    push(typeof data === "string" && data.length > maxLists ? new Error("invalid_message") : data);
   const closed = () => push(new Error("closed"));
   socket.addEventListener("message", message);
   socket.addEventListener("close", closed);
@@ -40,17 +40,26 @@ function inbox(socket: WebSocket) {
     while (!queue.length) await new Promise<void>(resolve => { wake = resolve; });
     const item = queue.shift()!;
     if (item instanceof Error) throw item;
+    if (typeof item !== "string") return fail("invalid_message");
     try {
       return JSON.parse(item);
     } catch {
       return fail("invalid_message");
     }
   };
-  return { next, dispose };
+  /** What came in the same read as the last message. No listener of the caller's has seen it. */
+  const rest = () => queue.splice(0).filter((item): item is string | ArrayBuffer => !(item instanceof Error));
+  return { next, rest, dispose };
 }
 
 export type RelayEndpoint = { certificate: Uint8Array; key: KeyObject };
-type Options = { open?: (url: string) => WebSocket; timeout?: number; signal?: AbortSignal };
+type Options = {
+  open?: (url: string) => WebSocket;
+  timeout?: number;
+  signal?: AbortSignal;
+  /** Sends what need not wait for `ready`. The node takes messages in order, and a refusal closes the connection. */
+  early?: (nodeId: Uint8Array, socket: WebSocket) => void;
+};
 
 function sendLists(store: RelayListStore, send: (message: object) => void) {
   const { nodes, revocations } = store.signedLists;
@@ -221,16 +230,17 @@ async function greet(store: RelayListStore, socket: WebSocket, next: () => Promi
  * A stalled node is left at that deadline, without waiting for it to close.
  */
 async function withNode<T>(store: RelayListStore, address: { host: string; port: number },
-  { open = url => new WebSocket(url), timeout = 10_000, signal }: Options,
-  run: (node: Awaited<ReturnType<typeof greet>>) => Promise<T>) {
+  { open = url => new WebSocket(url), timeout = 10_000, signal, early }: Options,
+  run: (node: Awaited<ReturnType<typeof greet>>, rest: ReturnType<typeof inbox>["rest"]) => Promise<T>) {
   const socket = open(`wss://${address.host}:${address.port}/v1/connect`);
-  const { next, dispose } = inbox(socket);
+  if (early) socket.binaryType = "arraybuffer"; // The peer's answer may come right behind `ready`.
+  const { next, rest, dispose } = inbox(socket);
   const { promise: stopped, reject } = Promise.withResolvers<never>();
   const stop = () => reject(new Error("closed"));
   const timer = setTimeout(stop, timeout);
   signal?.addEventListener("abort", stop);
   try {
-    return await Promise.race([stopped, greet(store, socket, next).then(run)]);
+    return await Promise.race([stopped, greet(store, socket, next).then(node => run(node, rest))]);
   } catch (error) {
     socket.close();
     throw error;
@@ -256,19 +266,32 @@ export function fetchNodeLists(store: RelayListStore, address: { host: string; p
   });
 }
 
+/** Whether the stored revocation list is recent enough to use this certificate. */
+function covers(store: RelayListStore, certificate: Uint8Array) {
+  try {
+    return !!store.revocationsFor(certificate);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Connects to a listed node: checks its signed challenge against the stored
  * node list, exchanges lists once before authentication, then authenticates.
- * Resolves with the socket after `ready`; rejects with an error code.
+ * Resolves with the socket after `ready`, and any messages that came right
+ * behind it; rejects with an error code.
  */
 export async function connectNode(store: RelayListStore, address: { host: string; port: number },
   endpoint: RelayEndpoint, options: Options = {}) {
-  return withNode(store, address, options, async node => {
+  return withNode(store, address, options, async (node, rest) => {
     const { socket, next, send, held, challenge, nodeId, random, listed, proved, unknown } = node;
     // Sequence 0 alone cannot show that a new store holds no revocation list to authenticate against.
     let waiting = !store.currentNodes || !store.signedLists.revocations ||
       newer(challenge.node_list_seq, challenge.node_list_issued_at, held) ||
       BigInt(challenge.revocation_seq) > held.revocationSequence;
+    // The node re-signs its lists every few minutes. Ours still prove it, and `ready` checks it against newer ones.
+    // A certificate renewed after a revocation can need the newer list first.
+    const usable = !!store.currentNodes && covers(store, endpoint.certificate);
     // A node with older lists asks right after its challenge (step 3) and refuses
     // authentication until it has current ones, so answer it first. A node that
     // never asks does not follow v1 (relay-node must set every -prelist-* limit);
@@ -294,9 +317,10 @@ export async function connectNode(store: RelayListStore, address: { host: string
     };
     let authenticated = false;
     const proceed = () => {
-      if (waiting || expected || authenticated) return;
+      if (waiting && !usable || expected || authenticated) return;
       authenticated = true;
       authenticate();
+      options.early?.(nodeId, socket);
     };
     proceed();
     for (;;) {
@@ -322,7 +346,7 @@ export async function connectNode(store: RelayListStore, address: { host: string
           refreshers.set(store, refresh);
         }
         refresh.add(socket, nodeId, listed.signingKey);
-        return { socket, nodeId: new Uint8Array(nodeId) };
+        return { socket, nodeId: new Uint8Array(nodeId), rest: rest() };
       } else {
         fail(message.type === "error" ? String(message.code) : "invalid_message");
       }

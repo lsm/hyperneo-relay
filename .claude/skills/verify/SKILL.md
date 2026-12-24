@@ -43,6 +43,8 @@ Pick the files in `journeys/` that match the change and follow them. All of them
 | `--delay-e`, `--delay-p` | One-way delay from that end to the nodes, in ms | `10`, `15` |
 | `--node-delays` | More one-way delay per node, in ms. Its length is the number of nodes | `0,0,0` |
 | `--drop-every` | Lose every nth full data chunk | `0` (none) |
+| `--stale-lists` | P starts with a node list from five minutes ago | off |
+| `--raised-floor` | P's renewed certificate needs a newer revocation list than P holds | off |
 | `--echoes` | One-byte round trips to time | `3` |
 
 A run ends with `PASS` and exit code 0, or `FAIL`, the problems and exit code 1.
@@ -54,7 +56,8 @@ Runs can go side by side.
 - `chunks`, `chunksSent` and `lost` count full chunks, not a shorter last one.
 - `chunksSent` above `chunks` plus `lost` means chunks were resent without need.
 - `stalledMs` is how long the sender waited on a full window.
-- `first-echo` near 5 seconds only means that E connected after P's first handshake message.
+- `first-echo` runs from P's start, with E already connected, to the first answer. It covers P's connection
+  and the session handshake.
 
 ## Limits
 

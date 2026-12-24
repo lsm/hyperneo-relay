@@ -289,7 +289,8 @@ public final class RelaySession {
 
     fileprivate func sealV1(_ plaintext: Data) throws -> Data {
         expireProvisional()
-        guard !provisional else { throw RelayError.handshakeFailed }
+        // A heartbeat holds no application data, so E may send one before P has proved that it holds the keys.
+        guard !provisional || plaintext.count == 73 && plaintext.first == 2 else { throw RelayError.handshakeFailed }
         return try transfer {
             guard plaintext.count <= Self.maxChunk - 8 else { throw RelayError.handshakeFailed }
             var counter = UInt64(sent).bigEndian

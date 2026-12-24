@@ -64,7 +64,7 @@ async function connect(t: TestContext, nodes: Node[]) {
     const send = (text: string) => { session.send(Buffer.alloc(1_000, text)).catch(() => {}); };
     return { send, used, received };
   };
-  return { e: start("e", "p"), p: start("p", "e"), run };
+  return { e: start("e", "p"), p: start("p", "e"), restartP: () => start("p", "e"), run };
 }
 
 test("both ends send through the node with the lowest total delay to the two ends", async t => {
@@ -110,4 +110,23 @@ test("a stalled node loses the pair to the next fastest one, which delivers what
   await run(1_000);
   assert.deepEqual(e.used, [1, 1, 2, 2]);
   assert.deepEqual(p.received, ["a", "b", "c"]);
+});
+
+test("P's first message arrives one and a half round trips after it connects", async t => {
+  const { e, p, run } = await connect(t, [{ e: 10, p: 15 }]);
+  p.send("p");
+  await run(80);
+  assert.deepEqual(e.received, ["p"]);
+});
+
+test("both ends agree on a new stream when P restarts", async t => {
+  const { e, p, restartP, run } = await connect(t, [{ e: 10, p: 15 }, { e: 20, p: 25 }]);
+  for (const end of [e, p]) end.send("a");
+  await run(6_000);
+  const next = restartP();
+  next.send("b");
+  await run(200);
+  e.send("c");
+  await run(200);
+  assert.deepEqual([e.received, p.received, next.received], [["a", "b"], ["a"], ["c"]]);
 });

@@ -123,7 +123,8 @@ function session(noise: Noise, pin: Buffer, v1 = false, provisional = false): Tr
   }
   return {
     seal(message: Uint8Array) {
-      if (provisional) {
+      // A heartbeat holds no application data, so E may send one before P has proved that it holds the keys.
+      if (provisional && !(message.length === 73 && message[0] === 2)) {
         if (performance.now() >= proofDeadline) close();
         throw handshakeError();
       }

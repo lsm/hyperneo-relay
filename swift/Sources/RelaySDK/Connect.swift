@@ -44,11 +44,12 @@ extension RelaySocket {
     nonisolated(nonsending) static func connect(
         to url: URL, store: RelayListStore, certificate: Data, signedBy signer: Curve25519.Signing.PrivateKey,
         timeout: Duration = .seconds(10), nonce: Data = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) },
-        dialing: RelayDialing = RelayDialing()
+        dialing: RelayDialing = RelayDialing(),
+        early: @Sendable (_ nodeID: Data) async -> [URLSessionWebSocketTask.Message] = { _ in [] }
     ) async throws -> (socket: RelaySocket, nodeID: Data) {
         try await open(url, within: timeout, on: dialing.clock) { connection in
             let nodeID = try await connection.authenticate(store: store, certificate: certificate, signer: signer, nonce: nonce,
-                                                             dialing: dialing)
+                                                             dialing: dialing, early: early)
             return (connection, nodeID)
         }
     }
@@ -117,13 +118,16 @@ extension RelaySocket {
 
     private nonisolated(nonsending) func authenticate(
         store: RelayListStore, certificate: Data, signer: Curve25519.Signing.PrivateKey, nonce: Data,
-        dialing: RelayDialing
+        dialing: RelayDialing, early: @Sendable (_ nodeID: Data) async -> [URLSessionWebSocketTask.Message]
     ) async throws -> Data {
         let held = store.held, ours = held.signed
         let (nodeID, proved, random, theirs, theirRevocations) = try await greet(held, nonce: nonce)
         // Sequence 0 alone cannot show that a new store holds no revocation list to authenticate against.
         var waiting = store.currentNodes == nil || ours.revocations == nil || theirs > held.version
             || theirRevocations > held.revocationSequence
+        // The node re-signs its lists every few minutes. Ours still prove it, and `ready` checks it against newer ones.
+        // A certificate renewed after a revocation can need the newer list first.
+        let usable = store.currentNodes != nil && (try? store.revocations(for: certificate)) != nil
         // A node with older lists asks right after its challenge and refuses authentication
         // until it has current ones, so answer it first. The timeout covers a node that never asks.
         var expected = ours.nodes != nil && held.version > theirs
@@ -135,13 +139,15 @@ extension RelaySocket {
         }
         if waiting { try await send(Control(type: "get_lists")) }
         while true {
-            if !waiting, !expected, !authenticated {
+            if !waiting || usable, !expected, !authenticated {
                 try requireListed()
                 _ = try store.revocations(for: certificate)
                 let proof = Data("relay-v1/connect\0".utf8) + certificate.prefix(32) + random + nodeID
                 try await send(Control(type: "authenticate", certificate: hexadecimal(certificate),
                                        signature: hexadecimal(signer.signature(for: proof))))
                 authenticated = true
+                // The node takes messages in order, so these need not wait for `ready`. A refusal closes the connection.
+                for message in await early(nodeID) { enqueue(message) }
             }
             let message: Control
             do {
