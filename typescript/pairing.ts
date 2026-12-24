@@ -33,8 +33,11 @@ type Options = {
    * pairing expires while saving, `onFailed` follows once the save settles: drop what was stored.
    */
   onPaired: (pair: NewPair) => void | Promise<void>;
-  /** Pairing ended with `expired` or `confirmation_failed`. Start again with a new credential. */
-  onFailed: (code: string) => void;
+  /**
+   * Pairing ended with `expired`, `confirmation_failed` or `handshake_unavailable`. Start again with a new
+   * credential. `handshake_unavailable` means this end cannot run the handshake at all, for the reason in `cause`.
+   */
+  onFailed: (code: string, cause?: unknown) => void;
 };
 
 function parse(envelope: Uint8Array, from: Uint8Array, to: Uint8Array) {
@@ -132,7 +135,12 @@ export function invitePeer({ routes, credentialId, psk, staticSeed, onPaired, on
     const name = hex(message1);
     if (!candidates.has(name)) {
       const fresh = await replyPairV1({ pair: [credentialId, own, id], staticSeed, peer: key, psk: secret,
-        signingKey: routes.endpoint.key, pendingSignature: signature }, message1).catch(() => undefined);
+        signingKey: routes.endpoint.key, pendingSignature: signature }, message1).catch((error: unknown) => {
+        // Any node can send a bad message 1, which fails like this. Anything else is our own fault.
+        if (closed || (error instanceof Error && error.message === "handshake_failed")) return;
+        close();
+        onFailed("handshake_unavailable", error);
+      });
       if (!fresh) return;
       // A copy may have been answered, or the pairing decided, in the meantime.
       if (closed || won || candidates.has(name)) fresh.close();

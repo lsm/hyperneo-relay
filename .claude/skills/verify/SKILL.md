@@ -14,6 +14,7 @@ the run. Nothing needs an account, a credential or a public relay.
 
 - Node 26.13.1 or later and Go, for the TypeScript end and the nodes.
 - macOS 26 or later with Xcode 27, for the Swift end.
+- Bun, for the `compiled` end only.
 - A build directory outside the checkout.
 
 ```sh
@@ -35,7 +36,7 @@ Pick the files in `journeys/` that match the change and follow them. All of them
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--e`, `--p` | SDK of the inviter E and the redeemer P: `ts` or `swift` | `ts` |
+| `--e`, `--p` | SDK of the inviter E and the redeemer P: `ts`, `swift` or `compiled` | `ts` |
 | `--from` | End that sends the bulk data | `e` |
 | `--mb`, `--window-mib` | Bulk size, and how much may be unacknowledged | `4`, `4` |
 | `--mbit` | Upload rate of each end | `20` |

@@ -7,11 +7,11 @@ It is not published to npm. Each GitHub release carries the built package,
 including the Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.3/hyperneo-relay-0.3.3.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.5/hyperneo-relay-0.3.5.tgz
 ```
 
 In `package.json` that is
-`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.3/hyperneo-relay-0.3.3.tgz"`.
+`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.5/hyperneo-relay-0.3.5.tgz"`.
 
 ```ts
 import { beginPair, replyPair, RelayListStore, connectNode } from "hyperneo-relay";
@@ -116,7 +116,8 @@ pinned Noise dependency to Wasm), `npm run build` and `npm test`.
   secret. Store them durably, then start the pair's `RelaySession`. The
   inviter keeps its pairing open so that a lost last message is sent again, and
   calls `close()` at the peer's first session handshake. `onFailed` means a new
-  credential is needed.
+  credential is needed. Its `handshake_unavailable` comes with the error that
+  stopped this end from running the handshake at all; log it.
 - `runProbe({ inviter, redeemer, onExchange, signal })` measures availability.
   It pairs two ends in one process, then exchanges a message every 10 seconds
   until `signal` aborts. Each end is its `{ store, core, key, staticSeed }`. The
@@ -160,4 +161,4 @@ Calling `takeNotifications()` again starts a fresh drain. Each send returns
 the HTTP status and response body. Redemption takes the v0 proof fields.
 
 The package ships Go's `wasm_exec.js` and a Wasm build of flynn/noise and
-the Go runtime, all under BSD-style licenses.
+the Go runtime as a base64 module, all under BSD-style licenses.

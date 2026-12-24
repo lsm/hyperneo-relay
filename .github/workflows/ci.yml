@@ -28,6 +28,10 @@ jobs:
       - run: npm run build:wasm
       - run: npm run build
       - run: env -i PATH="$PATH" NODE_ENV=test npm test
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - run: env -i PATH="$PATH" NODE_ENV=test npm run test:compiled
       - run: npm pack --dry-run
 
   swift:

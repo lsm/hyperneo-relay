@@ -17,7 +17,7 @@ const { values } = parseArgs({ options: {
   "node-delays": { type: "string", default: "0,0,0" }, "drop-every": { type: "string", default: "0" },
 } });
 const commands = (built: string): Record<string, string[]> => ({ ts: [process.execPath, `${built}/run/end.ts`],
-  swift: [`${built}/swift-build/release/SwiftEnd`] });
+  compiled: [`${built}/run/end-compiled`], swift: [`${built}/swift-build/release/SwiftEnd`] });
 const sender = values.from as Side, receiver: Side = sender === "e" ? "p" : "e";
 const [total, mbit] = [Math.round(Number(values.mb) * 1e6), Number(values.mbit)];
 const chunkSize = 65_498;
