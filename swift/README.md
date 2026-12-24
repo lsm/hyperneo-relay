@@ -9,7 +9,7 @@ offering the relay.
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.5")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.6")
 ```
 
 and depend on the `RelaySDK` product. The Noise bridge ships as a prebuilt
