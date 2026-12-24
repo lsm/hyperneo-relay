@@ -34,6 +34,7 @@ function start(side: Side) {
   const answers = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const write = (message: object) => child.stdin.write(JSON.stringify(message) + "\n");
   child.stdin.on("error", () => {});
+  child.once("exit", () => finish([`end ${side} stopped`]));
   write(relay.fixture(side));
   return { child, directory, async ask(message: object) {
     write(message);
@@ -43,13 +44,14 @@ function start(side: Side) {
   } };
 }
 
+const deadline = setTimeout(() => finish(["timed out after 60 seconds"]), 60_000);
+const ends = {} as Record<Side, ReturnType<typeof start>>;
 // E is always on, like a computer that an app connects to.
-const e = start("e");
+ends.e = start("e");
 await relay.connected;
-const ends = { e, p: start("p") };
+ends.p = start("p");
 const round = (value: number) => Math.round(value);
 const spread = (values: number[]) => ({ min: round(Math.min(...values)), max: round(Math.max(...values)) });
-const deadline = setTimeout(() => finish(["timed out after 60 seconds"]), 60_000);
 
 function finish(problems: string[]): never {
   clearTimeout(deadline);
