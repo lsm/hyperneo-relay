@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-
 type Operation = "read" | "write" | "peer" | "local" | "seal" | "open";
 type Handle = (operation: Operation | "openAt" | "close", input?: Uint8Array) => Uint8Array | null;
 type Factory = (seed: Uint8Array, initiator: boolean, prologue: Uint8Array,
@@ -8,14 +6,17 @@ const empty = Buffer.alloc(0);
 let factory: Promise<Factory> | undefined;
 
 async function load(): Promise<Factory> {
-  const asset = (name: string) => new URL(`./.build/${name}`, import.meta.url);
-  await import(asset("wasm_exec.js").href);
+  // Literal paths, so that `bun build --compile` and other bundlers pack both files. build-wasm.sh makes them.
+  // @ts-ignore: untyped
+  await import("./.build/wasm_exec.js");
+  // @ts-ignore: untyped
+  const { default: encoded } = await import("./.build/noise-wasm.js");
   const runtime = globalThis as typeof globalThis & {
     Go: new () => { importObject: Parameters<typeof WebAssembly.instantiate>[1]; run(instance: WebAssembly.Instance): Promise<void> };
     registerRelayNoise?: (factory: Factory) => void;
   };
   const go = new runtime.Go();
-  const wasm = await WebAssembly.instantiate(await readFile(asset("noise.wasm")), go.importObject);
+  const wasm = await WebAssembly.instantiate(Buffer.from(encoded as string, "base64"), go.importObject);
   return new Promise<Factory>((resolve, reject) => {
     runtime.registerRelayNoise = resolve;
     void go.run(wasm.instance).catch(reject);
