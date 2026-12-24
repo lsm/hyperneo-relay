@@ -1,7 +1,8 @@
 // One end of a pair on the packed TypeScript SDK. two-ends.ts starts it. SwiftEnd is the same program in Swift.
 // The first input line is the fixture. Each later line is one command, answered with one line:
 //   {"op":"echo","count":5}                 sends single bytes that the peer returns
-//   {"op":"bulk","bytes":N,"window":W}      sends N bytes with at most W (plus a chunk) unacknowledged
+//   {"op":"bulk","bytes":N,"window":W}      sends N bytes with at most W (plus a chunk) unacknowledged. Each chunk
+//                                           follows its number in 4 bytes, so no two messages are the same
 //   {"op":"receive","bytes":N}              answers once N more bytes of bulk data have arrived
 import { createHash, createPrivateKey } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { RelayListStore, RelayRoutes, RelaySession } from "hyperneo-relay";
 
-const chunkSize = 65_502;
+const chunkSize = 65_498;
 const [ping, pong] = [1, 2];
 const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const answer = (message: object) => { process.stdout.write(JSON.stringify(message) + "\n"); };
@@ -35,7 +36,7 @@ const session = new RelaySession(routes, { record: bytes("record"), peerCertific
   onData(chunk) {
     if (chunk.length === 1 && chunk[0] === ping) return void session.send(Uint8Array.of(pong)).catch(() => {});
     if (chunk.length === 1) return returned();
-    arrived += chunk.length;
+    arrived += chunk.length - 4;
     digest.update(chunk);
     if (waiting && arrived >= waiting.bytes) waiting.done();
   } });
@@ -67,7 +68,9 @@ async function bulk(total: number, window: number) {
     const size = Math.min(chunkSize, total - offset);
     offset += size;
     outstanding += size;
-    sends.push(session.send(Buffer.alloc(size, i)).then(() => { outstanding -= size; released(); }));
+    const chunk = Buffer.alloc(4 + size, i);
+    chunk.writeUInt32BE(i);
+    sends.push(session.send(chunk).then(() => { outstanding -= size; released(); }));
   }
   await Promise.all(sends);
   return { stalls, stalledMs };

@@ -16,8 +16,8 @@ const { values } = parseArgs({ options: {
 const commands = (built: string): Record<string, string[]> => ({ ts: [process.execPath, `${built}/run/end.ts`],
   swift: [`${built}/swift-build/release/SwiftEnd`] });
 const sender = values.from as Side, receiver: Side = sender === "e" ? "p" : "e";
-const [total, mbit] = [Number(values.mb) * 1e6, Number(values.mbit)];
-const chunkSize = 65_502;
+const [total, mbit] = [Math.round(Number(values.mb) * 1e6), Number(values.mbit)];
+const chunkSize = 65_498;
 
 const relay = await startRelay({ delay: { e: Number(values["delay-e"]), p: Number(values["delay-p"]) },
   nodeDelay: values["node-delays"].split(",").map(Number), mbit: { e: mbit, p: mbit }, dropEvery: Number(values["drop-every"]) });
@@ -72,7 +72,11 @@ try {
     extraBytesPct: +((after.bytes - before.bytes) / total * 100 - 100).toFixed(1), stalls, stalledMs: round(stalledMs) }));
 
   const expected = createHash("sha256");
-  for (let i = 0; i < chunks; i++) expected.update(Buffer.alloc(Math.min(chunkSize, total - i * chunkSize), i));
+  for (let i = 0; i < chunks; i++) {
+    const chunk = Buffer.alloc(4 + Math.min(chunkSize, total - i * chunkSize), i);
+    chunk.writeUInt32BE(i);
+    expected.update(chunk);
+  }
   if (received !== total || sha256 !== expected.digest("hex")) problems.push(`received ${received} of ${total} bytes, or in the wrong order`);
   finish(problems);
 } catch (error) {

@@ -8,7 +8,7 @@ struct Echo: Encodable { let trips: [Double], acknowledged: [Double] }
 struct Bulk: Encodable { let stalls: Int, stalledMs: Double }
 struct Received: Encodable { let received: Int, sha256: String }
 
-let chunkSize = 65_502
+let chunkSize = 65_498
 let ping = Data([1]), pong = Data([2])
 
 func milliseconds(since start: ContinuousClock.Instant) -> Double { (ContinuousClock.now - start) / .milliseconds(1) }
@@ -46,7 +46,7 @@ actor End {
             returned = nil
             return
         }
-        arrived += chunk.count
+        arrived += chunk.count - 4
         digest.update(data: chunk)
         if let waiting, arrived >= waiting.bytes {
             self.waiting = nil
@@ -89,7 +89,8 @@ actor End {
             }
             let size = min(chunkSize, total - offset)
             outstanding += size
-            await session.submit(Data(repeating: UInt8(truncatingIfNeeded: index), count: size)) { result in
+            let number = withUnsafeBytes(of: UInt32(index).bigEndian) { Data($0) }
+            await session.submit(number + Data(repeating: UInt8(truncatingIfNeeded: index), count: size)) { result in
                 Task { await self.settled(size, result) }
             }
         }

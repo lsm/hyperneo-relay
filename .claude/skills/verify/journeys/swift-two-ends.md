@@ -28,4 +28,6 @@ mkdir -p "$old/source" && git archive v0.3.3 | tar -x -C "$old/source"
 SDK_ROOT="$old/source" VERIFY_OUT="$old" .claude/skills/verify/scripts/setup.sh
 VERIFY_OUT_P="$old" $run --e ts --p swift
 VERIFY_OUT_E="$old" $run --e ts --p swift
+VERIFY_OUT_P="$old" $run --e swift --p ts
+VERIFY_OUT_E="$old" $run --e swift --p ts
 ```
