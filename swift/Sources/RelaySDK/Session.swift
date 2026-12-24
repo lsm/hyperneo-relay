@@ -15,6 +15,8 @@ private let echoAfter = every * 2.5
 private let quietAfter = every * 1.5
 // The lowest of these hides delay from a passing queue.
 private let keptTrips = 3
+// The longest of these keeps one quick acknowledgement from hiding a slow upload.
+private let keptWaits = 3
 private let maxFrames = 1_024
 private let maxCandidatesPerNode = 2
 
@@ -29,6 +31,8 @@ private struct Outgoing {
     let message: Message, last: Bool, body: Data
     /// When it was last sent, and through which node if only one.
     var sentAt: Instant?, nodeID: Data?
+    /// Every copy sent on the live session, and whether the peer is known to have missed the last.
+    var copies: [Copy] = [], missed = false
 }
 
 /// E's answer to a message 1, for later copies of it, and the node that brought the first one.
@@ -48,6 +52,10 @@ private struct Stream {
     var unacknowledged: [Outgoing] = [], acknowledged: UInt64 = 0
     /// Frames received ahead of sequence `delivered`, the next to deliver.
     var buffered: [UInt64: Data] = [:], delivered: UInt64 = 0
+    /// When an acknowledgement last covered new frames, and how long the last ones took to do so.
+    var progressAt: Instant?, waits: [Wait] = []
+    /// Times that the oldest frame was sent again since then.
+    var misses = 0
 }
 
 /// One set of session keys.
@@ -59,6 +67,8 @@ private final class LiveSession {
     var offered = none
     /// The peer's offer arrived, so both ends agree on the stream. No data moves before that.
     var decided = false
+    /// The peer said that it acknowledges data early.
+    var early = false
     var heard: Data?, heardAt: Instant
 
     init(_ transport: RelaySession, reply: Reply? = nil, at now: Instant) {
@@ -125,6 +135,8 @@ public actor RelayPairSession {
     private var fastest: Data?
     /// When the next heartbeat or message 1 is due. Nil means now.
     private var beatAt: Instant?, unroutedAt: Instant?
+    /// When to acknowledge the data delivered since the last heartbeat, and the node that brought it.
+    private var acknowledge: (at: Instant, nodeID: Data)?
     private var timer: Task<Void, any Error>?
     private var closed = false
 
@@ -168,8 +180,7 @@ public actor RelayPairSession {
     }
 
     /// Queues a message behind those already queued and returns at once. `done` gets what `send(_:)` would
-    /// return or throw. Use it to send several messages in order without waiting for each acknowledgement,
-    /// which comes with the peer's next heartbeat.
+    /// return or throw. Use it to send several messages in order without waiting for each acknowledgement.
     public func submit(_ message: Data, done: @escaping @Sendable (Result<Void, any Error>) -> Void = { _ in }) {
         enqueue(message, done: done)
     }
@@ -243,7 +254,9 @@ public actor RelayPairSession {
         live.decided = true
         let generation = decideGeneration(live.offered, offered)
         if generation == live.offered {
-            for index in stream.unacknowledged.indices { stream.unacknowledged[index].sentAt = nil }
+            for index in stream.unacknowledged.indices {
+                (stream.unacknowledged[index].sentAt, stream.unacknowledged[index].copies) = (nil, [])
+            }
         } else {
             if let old { drop(old.session) }
             restart(generation)
@@ -273,10 +286,14 @@ public actor RelayPairSession {
         // E may have dropped these keys unconfirmed, or restarted. Only P can start over.
         if isP, let live, live.heardAt + silentFor <= now { drop(live) }
         if beatAt.map({ $0 <= now }) ?? true {
-            beatAt = now + every
+            (beatAt, acknowledge) = (now + every, nil)
             beat(at: now)
+        } else if let due = acknowledge, due.at <= now {
+            acknowledge = nil
+            if let target = target(due.nodeID) { heartbeat(through: target) }
         }
         var next = beatAt ?? now
+        if let acknowledge { next = min(next, acknowledge.at) }
         if let old { next = min(next, old.until) }
         if isP, let live { next = min(next, live.heardAt + silentFor) }
         if let live, live.decided {
@@ -284,17 +301,27 @@ public actor RelayPairSession {
             for frame in queue.prefix(room) { frame.message.started = true }
             stream.unacknowledged += queue.prefix(room)
             queue.removeFirst(room)
+            let wait = resendWait(for: live), due = silentUntil(live).map { $0 <= now } ?? false
+            // Without early acknowledgements every frame has its own timer. With them only silence is a sign of loss.
+            var resends = !live.early ? Int.max : due ? 1 : 0
+            if due { stream.misses += 1 }
             for index in stream.unacknowledged.indices {
                 let frame = stream.unacknowledged[index]
-                if frame.sentAt.map({ $0 + every <= now }) ?? true {
+                if frame.missed || frame.sentAt.map({ resends > 0 && $0 + wait <= now }) ?? true {
+                    if frame.sentAt != nil { resends -= 1 }
                     let chosen = chosenTargets(for: live, resending: frame.sentAt == nil ? nil : frame)
                     stream.unacknowledged[index].sentAt = now
                     stream.unacknowledged[index].nodeID = chosen.count == 1 ? chosen[0].nodeID : nil
-                    transmit(dataFrame(stream.acknowledged + UInt64(index), frame.body), to: chosen)
+                    let counters = transmit(dataFrame(stream.acknowledged + UInt64(index), frame.body), to: chosen)
+                    stream.unacknowledged[index].missed = false
+                    stream.unacknowledged[index].copies += zip(chosen, counters).map {
+                        Copy(nodeID: $0.nodeID, counter: $1, at: now, resend: frame.sentAt != nil)
+                    }
                     if self.live !== live { break }
                 }
-                next = min(next, (stream.unacknowledged[index].sentAt ?? now) + every)
+                if !live.early { next = min(next, (stream.unacknowledged[index].sentAt ?? now) + wait) }
             }
+            if let silentUntil = silentUntil(live) { next = min(next, silentUntil) }
         }
         // A session that ended above is replaced at once.
         let wake = min(next, beatAt ?? now)
@@ -302,6 +329,18 @@ public actor RelayPairSession {
             try await dialing.clock.sleep(for: max(.zero, wake - dialing.now()))
             await self?.update()
         }
+    }
+
+    private func resendWait(for live: LiveSession) -> Duration {
+        guard live.early else { return resendAtMostAfter }
+        return resendAfter(trip: fastest.flatMap { trips[$0]?.min() }, waits: stream.waits, misses: stream.misses,
+                           bytes: stream.unacknowledged.first?.body.count ?? 0)
+    }
+
+    /// When the oldest frame is due again unless an acknowledgement makes progress first.
+    private func silentUntil(_ live: LiveSession) -> Instant? {
+        guard live.early, let sentAt = stream.unacknowledged.first?.sentAt else { return nil }
+        return max(sentAt, stream.progressAt ?? sentAt) + resendWait(for: live)
     }
 
     private func beat(at now: Instant) {
@@ -444,28 +483,58 @@ public actor RelayPairSession {
                 onData(body)
                 stream.delivered += 1
             }
+            // A copy of delivered data needs one too: the peer missed the last.
+            acknowledge = (acknowledge?.at ?? now + acknowledgeAfter, nodeID)
         } else if let beat = Heartbeat(frame) {
             if session === live, !session.decided { decide(session, beat.offered) }
             if beat.current == stream.generation, beat.delivered != none, beat.delivered >= stream.acknowledged {
                 let count = Int(min(beat.delivered - stream.acknowledged, UInt64(maxFrames))) + 1
                 let done = stream.unacknowledged.prefix(count)
+                progress(done, beat, on: session, at: now)
                 stream.unacknowledged.removeFirst(done.count)
                 stream.acknowledged += UInt64(done.count)
                 for frame in done where frame.last { frame.message.done(.success(())) }
+            }
+            // A node keeps the order, so the peer never got the next frame if it got a later one through the same node.
+            if beat.current == stream.generation, beat.delivered != none, session === live, beat.counter != none,
+               let copy = stream.unacknowledged.first?.copies.last, copy.nodeID == beat.nodeID, copy.counter < beat.counter {
+                stream.unacknowledged[0].missed = true
             }
             if beat.nodeID == nodeID { _ = acknowledged(beat.counter, from: nodeID, in: session, at: now) }
             routes.assumeIsolated { $0.seekList(beat.nodeListSequence, from: nodeID) }
             if session === live, session.echoedAt[nodeID].map({ now - $0 >= echoAfter }) ?? true, let target = target(nodeID) {
                 session.echoedAt[nodeID] = now
                 transmit(echoFrame(counter), to: [target])
+                transmit(earlyFrame, to: [target])
             }
         } else if frame.first == 5, frame.count == 9 {
             if let sentAt = acknowledged(uint64(frame, at: 1), from: nodeID, in: session, at: now) {
                 trips[nodeID] = (trips[nodeID] ?? []).suffix(keptTrips - 1) + [now - sentAt]
             }
+        } else if frame == earlyFrame {
+            session.early = true
         } else if frame == closeFrame {
             drop(session)
         }
+    }
+
+    /// Learns from an acknowledgement that covers new frames how long the next one may take, and what else was lost.
+    private func progress(_ covered: ArraySlice<Outgoing>, _ beat: Heartbeat, on session: LiveSession, at now: Instant) {
+        guard let first = covered.first, let last = covered.last else { return }
+        let copy = session === live && beat.counter != none
+            ? arrivedCopy(first.copies, through: beat.nodeID, beat.counter) : nil
+        // A resend may have waited behind frames that were lost anyway.
+        if let copy, !copy.resend {
+            let time = now - max(copy.at, stream.progressAt ?? copy.at)
+            stream.waits = stream.waits.suffix(keptWaits - 1) + [Wait(time: time, bytes: first.body.count)]
+        }
+        (stream.progressAt, stream.misses) = (now, 0)
+        guard let copy, copy.resend, last.copies.last?.resend == true else { return }
+        // Only resends got through, so the frames sent before them were probably lost too. Each lets two more go.
+        let lost = stream.unacknowledged.indices.dropFirst(covered.count).filter {
+            stream.unacknowledged[$0].sentAt.map { $0 < copy.at } ?? false
+        }
+        for index in lost.prefix(2 * covered.count) { stream.unacknowledged[index].missed = true }
     }
 
     private var targets: [Target] { routes.assumeIsolated { $0.routes(for: pair.credential) } }
@@ -521,15 +590,22 @@ public actor RelayPairSession {
                   offered: offered, current: stream.generation)
     }
 
-    /// Seals the frame under its own counter for each node.
-    private func transmit(_ frame: Data, to targets: [Target]) {
+    /// Seals the frame under its own counter for each node. Returns the counters in order.
+    @discardableResult private func transmit(_ frame: Data, to targets: [Target]) -> [UInt64] {
+        var counters: [UInt64] = []
         for target in targets {
-            guard let live else { return }
+            guard let live else { break }
             // Sealing fails once these keys reach their age or message limit.
-            guard let sealed = try? live.transport.seal(frame).first else { return drop(live) }
-            live.sent[uint64(sealed, at: 0)] = (target.nodeID, dialing.now())
+            guard let sealed = try? live.transport.seal(frame).first else {
+                drop(live)
+                break
+            }
+            let counter = uint64(sealed, at: 0)
+            live.sent[counter] = (target.nodeID, dialing.now())
+            counters.append(counter)
             envelope(sealed, .data, through: target)
         }
+        return counters
     }
 
     private func envelope(_ payload: Data, _ kind: RelayKind, through target: Target) {

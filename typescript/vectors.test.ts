@@ -3,9 +3,10 @@ import { createHash, createPrivateKey, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { relayCrypto } from "./crypto.ts";
-import { chunks, closeFrame, dataFrame, decideGeneration, echoFrame, heartbeatFrame, readHeartbeat } from "./frames.ts";
+import { chunks, closeFrame, dataFrame, decideGeneration, earlyFrame, echoFrame, heartbeatFrame, readHeartbeat } from "./frames.ts";
 import { createNoise } from "./noise.ts";
 import { beginPair, replyPair } from "./index.ts";
+import { acknowledgeAfter, arrivedCopy, resendAfter } from "./resend.ts";
 
 const vectors = JSON.parse(readFileSync(new URL("../vectors/e2e-relay-vectors.json", import.meta.url), "utf8"));
 const bytes = (hex: string) => Buffer.from(hex, "hex");
@@ -178,6 +179,7 @@ test("A3 data, heartbeat and close frames match the reference bytes", () => {
   assert.deepEqual(heartbeatFrame(fields), bytes(heartbeat));
   assert.deepEqual(readHeartbeat(bytes(heartbeat)), fields);
   assert.deepEqual(closeFrame, bytes(close));
+  assert.deepEqual(earlyFrame, bytes(v1.session_layer.frames.early));
   assert.deepEqual(echoFrame(0x0102030405060708n), bytes("050102030405060708"));
 });
 
@@ -195,5 +197,18 @@ test("A3 messages are chunked at 65,502 bytes", () => {
     const sent = chunks(Buffer.alloc(length, bytes(pattern))).map((body, i) => dataFrame(BigInt(i), body));
     assert.deepEqual(sent.map(frame => ({ header: frame.subarray(0, 9).toString("hex"),
       plaintext_sha256: createHash("sha256").update(frame).digest("hex"), transport_payload_length: frame.length + 24 })), frames);
+  }
+});
+
+test("resends follow the measured waits, between 200 ms and 5 seconds, as in the vectors", () => {
+  const { acknowledge_after_ms, resend_after, arrived_copy } = v1.session_layer.acknowledgement;
+  assert.equal(acknowledgeAfter, acknowledge_after_ms);
+  for (const { trip_ms, waits: timed, misses, frame_bytes: bytes, resend_after_ms } of resend_after) {
+    const waits = timed.map((wait: { ms: number; frame_bytes: number }) => ({ ms: wait.ms, bytes: wait.frame_bytes }));
+    assert.equal(resendAfter({ trip: trip_ms ?? Infinity, waits, misses, bytes }), resend_after_ms);
+  }
+  for (const { copies, node, counter, arrived } of arrived_copy) {
+    const sent = copies.map((copy: { node: string; counter: number }) => ({ node: copy.node, counter: BigInt(copy.counter), at: 0, resend: false }));
+    assert.equal(arrivedCopy(sent, node, BigInt(counter)), arrived === null ? undefined : sent[arrived]);
   }
 });

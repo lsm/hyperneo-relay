@@ -16,6 +16,7 @@ const { values } = parseArgs({ options: {
   mbit: { type: "string", default: "20" }, "delay-e": { type: "string", default: "10" }, "delay-p": { type: "string", default: "15" },
   "node-delays": { type: "string", default: "0,0,0" }, "drop-every": { type: "string", default: "0" },
   "stale-lists": { type: "boolean", default: false }, "raised-floor": { type: "boolean", default: false },
+  "stall-after": { type: "string", default: "0" },
 } });
 const commands = (built: string): Record<string, string[]> => ({ ts: [process.execPath, `${built}/run/end.ts`],
   compiled: [`${built}/run/end-compiled`], swift: [`${built}/swift-build/release/SwiftEnd`] });
@@ -25,7 +26,8 @@ const chunkSize = 65_498;
 
 const relay = await startRelay({ delay: { e: Number(values["delay-e"]), p: Number(values["delay-p"]) },
   nodeDelay: values["node-delays"].split(",").map(Number), mbit: { e: mbit, p: mbit }, dropEvery: Number(values["drop-every"]),
-  staleLists: values["stale-lists"]!, raisedFloor: values["raised-floor"]! });
+  staleLists: values["stale-lists"]!, raisedFloor: values["raised-floor"]!,
+  stallAfter: Number(values["stall-after"]) });
 
 function start(side: Side) {
   const [command, ...args] = commands(process.env[side === "e" ? "E_OUT" : "P_OUT"]!)[values[side]!];

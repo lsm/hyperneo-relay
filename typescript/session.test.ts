@@ -12,11 +12,11 @@ const publicKey = (seed: Uint8Array) => createPublicKey(createPrivateKey({ forma
   .export({ format: "der", type: "spki" }).subarray(-32);
 
 /** A node's delay to each end in milliseconds. A stalled node keeps its connections but forwards nothing. */
-type Node = { e: number; p: number; stalled?: boolean };
+type Node = { e: number; p: number; stalled?: boolean; loseNext?: number };
 type Receive = (nodeId: Uint8Array, kind: number, payload: Uint8Array) => void;
 
 /** Runs both ends of a pair over simulated nodes, on a clock the test moves. */
-async function connect(t: TestContext, nodes: Node[]) {
+async function connect(t: TestContext, nodes: Node[], uploadPerMs = Infinity) {
   // The first handshake loads Noise in real time, which the test's clock would outrun.
   (await createNoise({ staticSeed: randomBytes(32), initiator: false, body: randomBytes(96) })).close();
   let now = 1_000;
@@ -40,6 +40,8 @@ async function connect(t: TestContext, nodes: Node[]) {
     const evidence = new Map<string, Acknowledgement[]>();
     /** The node each data message left through. */
     const used: number[] = [];
+    /** When the upload of everything sent so far ends. */
+    let free = 0;
     const received: string[] = [];
     const routes = {
       nodeListSequence: 0n,
@@ -49,7 +51,9 @@ async function connect(t: TestContext, nodes: Node[]) {
         send(envelope: Uint8Array) {
           if (envelope.length > 1_000) used.push(i);
           const { e, p, stalled } = nodes[i];
-          if (!stalled) setTimeout(() => receivers[peer]?.(nodeId, envelope[64], envelope.subarray(72)), e + p);
+          free = Math.max(free, now) + envelope.length / uploadPerMs;
+          if (envelope.length > 1_000 && nodes[i].loseNext) return void nodes[i].loseNext!--;
+          if (!stalled) setTimeout(() => receivers[peer]?.(nodeId, envelope[64], envelope.subarray(72)), free - now + e + p);
         },
       })),
       acknowledged(_: Uint8Array, nodeId: Uint8Array, one: Acknowledgement) { evidence.set(hex(nodeId), [one]); },
@@ -61,8 +65,13 @@ async function connect(t: TestContext, nodes: Node[]) {
       staticSeed: seeds[own], peer: publicKey(seeds[peer]), pairSecret,
       onData: chunk => { received.push(String.fromCharCode(chunk[0])); } });
     t.after(() => session.close());
-    const send = (text: string) => { session.send(Buffer.alloc(1_000, text)).catch(() => {}); };
-    return { send, used, received };
+    /** How long each message waited for its acknowledgement, in milliseconds. */
+    const waits: number[] = [];
+    const send = (text: string, size = 1_000) => {
+      const at = now;
+      session.send(Buffer.alloc(size, text)).then(() => waits.push(now - at), () => {});
+    };
+    return { send, used, received, waits };
   };
   return { e: start("e", "p"), p: start("p", "e"), restartP: () => start("p", "e"), run };
 }
@@ -129,4 +138,57 @@ test("both ends agree on a new stream when P restarts", async t => {
   e.send("c");
   await run(200);
   assert.deepEqual([e.received, p.received, next.received], [["a", "b"], ["a"], ["c"]]);
+});
+
+test("a message is acknowledged within about 20 ms of its arrival", async t => {
+  const { e, p, run } = await connect(t, [{ e: 10, p: 15 }]);
+  await run(1_000);
+  for (const end of [e, p]) end.send("a");
+  await run(200);
+  for (const { waits, used } of [e, p]) {
+    assert.equal(used.length, 1);
+    assert.ok(waits[0] >= 50 && waits[0] <= 75, `acknowledged after ${waits[0]} ms`);
+  }
+});
+
+test("a slow upload that keeps moving causes no resends", async t => {
+  // Each message takes 100 ms to upload, so the last waits 8 seconds in the queue.
+  const { e, p, run } = await connect(t, [{ e: 10, p: 15 }, { e: 20, p: 25 }], 11);
+  await run(3_000);
+  for (let i = 0; i < 80; i++) e.send("a");
+  await run(9_000);
+  assert.deepEqual([e.used.length, p.received.length, e.waits.length], [80, 80, 80]);
+});
+
+test("a large first message on a slow upload is sent once", async t => {
+  // It takes 2 seconds to upload, although small frames return within 60 ms.
+  const { e, p, run } = await connect(t, [{ e: 10, p: 15 }, { e: 20, p: 25 }], 11);
+  await run(3_000);
+  e.send("a");
+  await run(500);
+  e.send("b", 22_000);
+  await run(4_000);
+  assert.deepEqual([e.used.length, p.received, e.waits.length], [2, ["a", "b"], 2]);
+});
+
+test("a lost message arrives after about three round trips, through another node", async t => {
+  const nodes: Node[] = [{ e: 10, p: 15 }, { e: 20, p: 25 }];
+  const { e, p, run } = await connect(t, nodes);
+  await run(1_000);
+  nodes[0].loseNext = 1;
+  e.send("a");
+  await run(400);
+  assert.deepEqual([e.used, p.received], [[0, 1], ["a"]]);
+});
+
+test("everything a stalled node swallowed arrives within two seconds, in order", async t => {
+  const nodes: Node[] = [{ e: 10, p: 15 }, { e: 20, p: 25 }];
+  const { e, p, run } = await connect(t, nodes);
+  await run(1_000);
+  nodes[0].stalled = true;
+  const sent = Array.from({ length: 60 }, (_, i) => String.fromCharCode(65 + i));
+  for (const text of sent) e.send(text);
+  await run(2_000);
+  assert.deepEqual(p.received, sent);
+  assert.ok(e.used.length <= 2 * sent.length + 5, `sent ${e.used.length} times`);
 });

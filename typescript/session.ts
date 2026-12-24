@@ -1,7 +1,8 @@
 import { relayCrypto } from "./crypto.ts";
-import { chunks, closeFrame, dataFrame, decideGeneration, echoFrame, heartbeatFrame, none, readHeartbeat } from "./frames.ts";
+import { chunks, closeFrame, dataFrame, decideGeneration, earlyFrame, echoFrame, heartbeatFrame, none, readHeartbeat } from "./frames.ts";
 import { createNoise } from "./noise.ts";
 import type { RelayCoreClient } from "./requests.ts";
+import { acknowledgeAfter, arrivedCopy, resendAfter, resendAtMostAfter, type Copy, type Wait } from "./resend.ts";
 import type { RelayPair, RelayRoutes } from "./routes.ts";
 
 const { beginSessionV1, replySessionV1 } = relayCrypto(createNoise);
@@ -18,6 +19,8 @@ const echoAfter = 2.5 * every;
 const quietAfter = 1.5 * every;
 // The lowest of these hides delay from a passing queue.
 const keptTrips = 3;
+// The longest of these keeps one quick acknowledgement from hiding a slow upload.
+const keptWaits = 3;
 const maxFrames = 1_024;
 const maxCandidatesPerNode = 2;
 
@@ -48,7 +51,9 @@ export type RelayNotice = {
   wake: boolean;
 };
 type Message = { started: boolean; resolve(): void; reject(error: Error): void };
-type Outgoing = { message: Message; last: boolean; body: Uint8Array; sentAt: number; node?: string };
+type Outgoing = { message: Message; last: boolean; body: Uint8Array; sentAt: number; node?: string;
+  /** Every copy sent on the live session, and whether the peer is known to have missed the last. */
+  copies: Copy[]; missed?: boolean };
 type Transport = Awaited<ReturnType<typeof replySessionV1>>["session"];
 type Attempt = { at: number; begun: Promise<void>; noise?: Awaited<ReturnType<typeof beginSessionV1>> };
 type Reply = { ephemeral: string; node: string; message2: Uint8Array; expires: number };
@@ -60,6 +65,11 @@ class Stream {
   readonly buffered = new Map<number, Uint8Array>();
   next = 0;
   delivered = -1;
+  /** When an acknowledgement last covered new frames, and how long the last ones took to do so. */
+  progressAt = -Infinity;
+  waits: Wait[] = [];
+  /** Times that the oldest frame was sent again since then. */
+  misses = 0;
 
   constructor(generation: bigint) {
     this.generation = generation;
@@ -77,6 +87,8 @@ class Session {
   offered = none;
   /** The peer's offer arrived, so both ends agree on the stream. No data moves before that. */
   decided = false;
+  /** The peer said that it acknowledges data early. */
+  early = false;
   heard?: string;
   heardAt = performance.now();
 
@@ -113,6 +125,8 @@ export class RelaySession {
   /** The node that carries our data. */
   #fastest?: string;
   #beatAt = 0;
+  /** When to acknowledge the data delivered since the last heartbeat, and the node that brought it. */
+  #acknowledge?: { at: number; nodeId: Uint8Array };
   #unroutedAt?: number;
   #timer?: ReturnType<typeof setTimeout>;
   #closed = false;
@@ -147,7 +161,7 @@ export class RelaySession {
     // A resend must carry the same bytes, whatever the caller does with its buffer.
     const bodies = chunks(Uint8Array.from(message));
     for (const [i, body] of bodies.entries()) {
-      this.#queue.push({ message: shared, last: i === bodies.length - 1, body, sentAt: -Infinity });
+      this.#queue.push({ message: shared, last: i === bodies.length - 1, body, sentAt: -Infinity, copies: [] });
     }
     this.#update();
     return promise;
@@ -227,7 +241,7 @@ export class RelaySession {
     live.decided = true;
     const generation = decideGeneration(live.offered, offered);
     if (generation === live.offered) {
-      for (const frame of this.#stream.unacknowledged.values()) frame.sentAt = -Infinity;
+      for (const frame of this.#stream.unacknowledged.values()) [frame.sentAt, frame.copies] = [-Infinity, []];
     } else {
       this.#drop(this.#old);
       this.#restart(generation);
@@ -261,9 +275,13 @@ export class RelaySession {
     if (this.#isP && this.#live && this.#live.heardAt + silentFor <= now) this.#drop(this.#live);
     if (this.#beatAt <= now) {
       this.#beatAt = now + every;
+      this.#acknowledge = undefined;
       this.#beat(now);
+    } else if (this.#acknowledge && this.#acknowledge.at <= now) {
+      this.#heartbeat(this.#acknowledge.nodeId);
+      this.#acknowledge = undefined;
     }
-    let next = this.#old ? this.#oldUntil : Infinity;
+    let next = Math.min(this.#old ? this.#oldUntil : Infinity, this.#acknowledge?.at ?? Infinity);
     const live = this.#live;
     if (live && this.#isP) next = Math.min(next, live.heardAt + silentFor);
     if (live?.decided) {
@@ -273,18 +291,37 @@ export class RelaySession {
         frame.message.started = true;
         stream.unacknowledged.set(stream.next++, frame);
       }
+      const [oldest] = stream.unacknowledged.values();
+      const wait = this.#resendAfter(live);
+      // Without early acknowledgements every frame has its own timer. With them only silence is a sign of loss.
+      const dueAt = () => live.early && oldest?.sentAt > -Infinity ? Math.max(oldest.sentAt, stream.progressAt) + this.#resendAfter(live) : Infinity;
+      const due = dueAt() <= now;
+      let resends = !live.early ? Infinity : Number(due);
+      if (due) stream.misses++;
       for (const [sequence, frame] of stream.unacknowledged) {
-        if (frame.sentAt + every <= now) {
+        const resend = frame.sentAt > -Infinity;
+        if (!resend || frame.missed || resends > 0 && frame.sentAt + wait <= now) {
+          if (resend) resends--;
+          frame.missed = false;
           const targets = this.#targets(live, frame);
           frame.sentAt = now;
           frame.node = targets.length === 1 ? hex(targets[0].nodeId) : undefined;
-          this.#transmit(dataFrame(BigInt(sequence), frame.body), targets);
+          const counters = this.#transmit(dataFrame(BigInt(sequence), frame.body), targets);
+          frame.copies.push(...counters.map((counter, i) => ({ node: hex(targets[i].nodeId), counter, at: now, resend })));
           if (this.#live !== live) break;
         }
-        next = Math.min(next, frame.sentAt + every);
+        if (!live.early) next = Math.min(next, frame.sentAt + wait);
       }
+      next = Math.min(next, dueAt());
     }
     this.#timer = setTimeout(() => this.#update(), Math.max(0, Math.ceil(Math.min(next, this.#beatAt) - now))).unref();
+  }
+
+  #resendAfter(live: Session) {
+    if (!live.early) return resendAtMostAfter;
+    const { waits, misses, unacknowledged } = this.#stream;
+    const [oldest] = unacknowledged.values();
+    return resendAfter({ trip: Math.min(...this.#trips.get(this.#fastest ?? "") ?? []), waits, misses, bytes: oldest?.body.length ?? 0 });
   }
 
   #beat(now: number) {
@@ -434,27 +471,55 @@ export class RelaySession {
         this.#options.onData(body);
         stream.buffered.delete(++stream.delivered);
       }
+      // A copy of delivered data needs one too: the peer missed the last.
+      this.#acknowledge = { at: this.#acknowledge?.at ?? now + acknowledgeAfter, nodeId };
     } else if (frame[0] === 2 && frame.length === 73) {
       const beat = readHeartbeat(frame);
       if (session === this.#live && !session.decided) this.#decide(session, beat.offered);
       const { generation, unacknowledged } = this.#stream;
       if (beat.current === generation && beat.delivered !== none) {
+        const through = hex(beat.nodeId);
+        this.#progress(session === this.#live ? through : undefined, beat, now);
         for (const [sequence, { last, message }] of unacknowledged) {
           if (sequence > beat.delivered) break;
           unacknowledged.delete(sequence);
           if (last) message.resolve();
         }
+        // A node keeps the order, so the peer never got the next frame if it got a later one through the same node.
+        const [oldest] = unacknowledged.values();
+        const copy = oldest?.copies.at(-1);
+        if (session === this.#live && copy?.node === through && beat.counter !== none && copy.counter < beat.counter) oldest.missed = true;
       }
       if (hex(beat.nodeId) === node) this.#acknowledged(session, nodeId, beat.counter, now);
       this.#routes.seekList(nodeId, beat.nodeListSequence);
       if (session === this.#live && now - (session.echoedAt.get(node) ?? -Infinity) >= echoAfter) {
         session.echoedAt.set(node, now);
         this.#transmit(echoFrame(counter), [{ nodeId }]);
+        this.#transmit(earlyFrame, [{ nodeId }]);
       }
     } else if (frame[0] === 5 && frame.length === 9) {
       const sent = this.#acknowledged(session, nodeId, frame.readBigUInt64BE(1), now);
       if (sent) this.#trips.set(node, [...(this.#trips.get(node) ?? []).slice(1 - keptTrips), now - sent.at]);
-    } else if (frame[0] === closeFrame[0] && frame.length === 1) this.#drop(session);
+    } else if (frame[0] === earlyFrame[0] && frame.length === 1) session.early = true;
+    else if (frame[0] === closeFrame[0] && frame.length === 1) this.#drop(session);
+  }
+
+  /** Learns from an acknowledgement that covers new frames how long the next one may take, and what else was lost. */
+  #progress(node: string | undefined, beat: { counter: bigint; delivered: bigint }, now: number) {
+    const stream = this.#stream;
+    const frames = [...stream.unacknowledged];
+    const waiting = frames.filter(([sequence]) => sequence > beat.delivered).map(([, frame]) => frame);
+    const covered = frames.slice(0, frames.length - waiting.length).map(([, frame]) => frame);
+    if (!covered.length) return;
+    const copy = beat.counter === none || !node ? undefined : arrivedCopy(covered[0].copies, node, beat.counter);
+    // A resend may have waited behind frames that were lost anyway.
+    if (copy && !copy.resend) {
+      stream.waits = [...stream.waits.slice(1 - keptWaits), { ms: now - Math.max(copy.at, stream.progressAt), bytes: covered[0].body.length }];
+    }
+    [stream.progressAt, stream.misses] = [now, 0];
+    if (!copy?.resend || !covered.at(-1)!.copies.at(-1)?.resend) return;
+    // Only resends got through, so the frames sent before them were probably lost too. Each lets two more go.
+    for (const frame of waiting.filter(({ sentAt }) => sentAt < copy.at).slice(0, 2 * covered.length)) frame.missed = true;
   }
 
   /** Records that the peer received this counter through the node it was sent through. Returns what was sent. */
@@ -504,20 +569,25 @@ export class RelaySession {
       nodeListSequence: this.#routes.nodeListSequence, offered, current: generation });
   }
 
-  /** Seals the frame under its own counter for each node. */
+  /** Seals the frame under its own counter for each node. Returns the counters in order. */
   #transmit(frame: Uint8Array, targets: { nodeId: Uint8Array }[]) {
+    const counters: bigint[] = [];
     for (const { nodeId } of targets) {
       const live = this.#live;
-      if (!live) return;
+      if (!live) break;
       let sealed;
       try {
         [sealed] = live.transport.seal(frame);
       } catch {
-        return this.#drop(live); // These keys reached their age or message limit.
+        this.#drop(live); // These keys reached their age or message limit.
+        break;
       }
-      live.sent.set(sealed.readBigUInt64BE(), { node: hex(nodeId), at: performance.now() });
+      const counter = sealed.readBigUInt64BE();
+      live.sent.set(counter, { node: hex(nodeId), at: performance.now() });
+      counters.push(counter);
       this.#envelope(nodeId, 2, sealed);
     }
+    return counters;
   }
 
   #envelope(nodeId: Uint8Array, kind: number, payload: Uint8Array) {

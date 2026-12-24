@@ -20,6 +20,8 @@ export type Shape = {
   staleLists: boolean;
   /** P's certificate was renewed after a revocation that P's list lacks, so P needs the nodes' list to use it. */
   raisedFloor: boolean;
+  /** The node that gets this many large envelopes first then forwards nothing, but stays connected. 0 stalls none. */
+  stallAfter: number;
 };
 /** Envelopes and bytes one end sent. Lost ones count, since they used its upload. */
 export type Sent = { envelopes: number; bytes: number; large: number; lost: number };
@@ -117,7 +119,10 @@ export async function startRelay(shape: Shape) {
   const sent: Record<Side, Sent> = { e: { envelopes: 0, bytes: 0, large: 0, lost: 0 }, p: { envelopes: 0, bytes: 0, large: 0, lost: 0 } };
   /** When each end's upload is free again. */
   const free: Record<Side, number> = { e: 0, p: 0 };
+  /** Large envelopes whose upload has ended. */
+  const uploaded: Record<Side, number> = { e: 0, p: 0 };
   const problems: string[] = [];
+  let stalls = 0;
   let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0), oldRevocations: Buffer.alloc(0) };
 
   const connected = Promise.withResolvers<void>();
@@ -128,6 +133,7 @@ export async function startRelay(shape: Shape) {
     const key = generateKeyPairSync("ed25519"), id = randomBytes(32);
     const peers = new Map<Side, Peer>();
     const sockets = new Set<Duplex>();
+    let carried = 0, stalled = false;
     const server = createServer((_, response) => response.writeHead(404).end());
     server.on("upgrade", (request, socket: Duplex) => {
       sockets.add(socket);
@@ -174,14 +180,19 @@ export async function startRelay(shape: Shape) {
           !envelope.subarray(32, 64).equals(ends[side].id) || envelope.readUInt16BE(70) !== envelope.length - 72) {
           return refuse("invalid_message");
         }
-        const count = sent[side];
-        count.envelopes++;
-        count.bytes += envelope.length;
-        if (envelope.length > largeEnvelope && ++count.large % shape.dropEvery === 0) return void count.lost++;
+        const large = envelope.length > largeEnvelope;
+        if (large && !stalled && ++carried === shape.stallAfter + 1 && shape.stallAfter && !stalls++) stalled = true;
+        if (large && ++uploaded[side] % shape.dropEvery === 0 || stalled) return void (sent[side].lost += Number(large));
         peers.get(other)?.binary(envelope);
       };
       const { text: sendText, binary: sendBinary } = webSocket(socket, (data, binary) => {
         const at = performance.now();
+        // Counted before the upload, so that copies still waiting for it when the run ends count too.
+        if (binary) {
+          sent[from].envelopes++;
+          sent[from].bytes += data.length;
+          sent[from].large += Number(data.length > largeEnvelope);
+        }
         free[from] = Math.max(free[from], at) + data.length * 8 / (shape.mbit[from] * 1_000);
         up(free[from] - at + oneWay(from), () => binary ? forward(data) : control(JSON.parse(data.toString())));
       });

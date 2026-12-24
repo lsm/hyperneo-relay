@@ -14,6 +14,9 @@ export function echoFrame(counter: bigint) {
   return frame;
 }
 
+/** Tells the peer that this end acknowledges data early, so that the peer may resend early. */
+export const earlyFrame = Buffer.of(6);
+
 export type Heartbeat = {
   nodeId: Uint8Array;
   /** Highest counter received through this node in the last 15 seconds. */

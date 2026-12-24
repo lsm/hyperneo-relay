@@ -84,6 +84,317 @@
   "pairing_ephemerals": "6ecc2e959b2b72ac3c5fca409ccebf98ab0f26fbd4a0292d4c8defaf6a44ac2faad7d9a83a5cdd75f64160330ac30a9afde3115919bad59f50721e7c068e9471",
   "second_frame": "0000000000000001ae6aff46562a08f474af7c28777793c1383b62a625f45f4b56b52226a5182264",
   "session_layer": {
+    "acknowledgement": {
+      "acknowledge_after_ms": 20,
+      "arrived_copy": [
+        {
+          "arrived": null,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            }
+          ],
+          "counter": 4,
+          "node": "a"
+        },
+        {
+          "arrived": 0,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            }
+          ],
+          "counter": 9,
+          "node": "a"
+        },
+        {
+          "arrived": null,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            }
+          ],
+          "counter": 9,
+          "node": "b"
+        },
+        {
+          "arrived": 0,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            },
+            {
+              "counter": 8,
+              "node": "b"
+            }
+          ],
+          "counter": 6,
+          "node": "a"
+        },
+        {
+          "arrived": 1,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            },
+            {
+              "counter": 8,
+              "node": "b"
+            }
+          ],
+          "counter": 8,
+          "node": "b"
+        },
+        {
+          "arrived": 0,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            },
+            {
+              "counter": 8,
+              "node": "a"
+            }
+          ],
+          "counter": 7,
+          "node": "a"
+        },
+        {
+          "arrived": 1,
+          "copies": [
+            {
+              "counter": 5,
+              "node": "a"
+            },
+            {
+              "counter": 8,
+              "node": "a"
+            }
+          ],
+          "counter": 8,
+          "node": "a"
+        }
+      ],
+      "resend_after": [
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": null,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 200,
+          "trip_ms": 20,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 200,
+          "trip_ms": 66,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 201,
+          "trip_ms": 67,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 225,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 70
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 72
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 75
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 1572,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 70
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 524
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 75
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 1,
+          "resend_after_ms": 400,
+          "trip_ms": 50,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 4,
+          "resend_after_ms": 3200,
+          "trip_ms": 50,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 5,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 1200,
+          "trip_ms": 400,
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 90
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 2,
+          "resend_after_ms": 4800,
+          "trip_ms": 400,
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 90
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 1667,
+          "waits": []
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": null,
+          "waits": [
+            {
+              "frame_bytes": 1000,
+              "ms": 80
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1001,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": []
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 1,
+              "ms": 75
+            },
+            {
+              "frame_bytes": 1000,
+              "ms": 80
+            }
+          ]
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 5000,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 32750,
+              "ms": 300
+            }
+          ]
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 900,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 32751,
+              "ms": 300
+            }
+          ]
+        },
+        {
+          "frame_bytes": 65502,
+          "misses": 0,
+          "resend_after_ms": 1572,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 65502,
+              "ms": 524
+            },
+            {
+              "frame_bytes": 1,
+              "ms": 75
+            },
+            {
+              "frame_bytes": 1,
+              "ms": 75
+            }
+          ]
+        },
+        {
+          "frame_bytes": 1000,
+          "misses": 0,
+          "resend_after_ms": 1572,
+          "trip_ms": 50,
+          "waits": [
+            {
+              "frame_bytes": 65502,
+              "ms": 524
+            }
+          ]
+        }
+      ]
+    },
     "chunking": {
       "cases": [
         {
@@ -150,6 +461,7 @@
       "certificate_ack": "03ac51ca2ed0ac1cf528a5ec33b922781c70bed8a366da7432b556cb83f2d85017",
       "close": "04",
       "data": "01010203040506070800ff72656c6179",
+      "early": "06",
       "heartbeat": "02ca9d20dde4960be5974871c47dfa08f60889ede56866d64410ebb4ca2560eb020102030405060708111213141516171800000000000000040000000000000009000000000000000a"
     }
   },
