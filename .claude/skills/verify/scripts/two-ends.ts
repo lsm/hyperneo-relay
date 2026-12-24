@@ -15,6 +15,7 @@ const { values } = parseArgs({ options: {
   mb: { type: "string", default: "4" }, "window-mib": { type: "string", default: "4" }, echoes: { type: "string", default: "3" },
   mbit: { type: "string", default: "20" }, "delay-e": { type: "string", default: "10" }, "delay-p": { type: "string", default: "15" },
   "node-delays": { type: "string", default: "0,0,0" }, "drop-every": { type: "string", default: "0" },
+  "stale-lists": { type: "boolean", default: false },
 } });
 const commands = (built: string): Record<string, string[]> => ({ ts: [process.execPath, `${built}/run/end.ts`],
   swift: [`${built}/swift-build/release/SwiftEnd`] });
@@ -23,7 +24,8 @@ const [total, mbit] = [Math.round(Number(values.mb) * 1e6), Number(values.mbit)]
 const chunkSize = 65_498;
 
 const relay = await startRelay({ delay: { e: Number(values["delay-e"]), p: Number(values["delay-p"]) },
-  nodeDelay: values["node-delays"].split(",").map(Number), mbit: { e: mbit, p: mbit }, dropEvery: Number(values["drop-every"]) });
+  nodeDelay: values["node-delays"].split(",").map(Number), mbit: { e: mbit, p: mbit }, dropEvery: Number(values["drop-every"]),
+  staleLists: values["stale-lists"]! });
 
 function start(side: Side) {
   const [command, ...args] = commands(process.env[side === "e" ? "E_OUT" : "P_OUT"]!)[values[side]!];
@@ -41,7 +43,10 @@ function start(side: Side) {
   } };
 }
 
-const ends = { e: start("e"), p: start("p") };
+// E is always on, like a computer that an app connects to.
+const e = start("e");
+await relay.connected;
+const ends = { e, p: start("p") };
 const round = (value: number) => Math.round(value);
 const spread = (values: number[]) => ({ min: round(Math.min(...values)), max: round(Math.max(...values)) });
 const deadline = setTimeout(() => finish(["timed out after 60 seconds"]), 60_000);
@@ -61,7 +66,7 @@ function finish(problems: string[]): never {
 
 try {
   const problems: string[] = [];
-  // The first echo also waits for the connections and the handshake.
+  // The first echo also waits for P's connections and the handshake.
   const first = await ends.p.ask({ op: "echo", count: 1 });
   console.log(JSON.stringify({ step: "first-echo", ms: round(first.trips[0]) }));
   const { trips, acknowledged } = await ends.p.ask({ op: "echo", count: Number(values.echoes) });

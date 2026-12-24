@@ -25,6 +25,8 @@ private struct RouteMessage: Codable {
         case eCertificate = "e_cert", pCertificate = "p_cert", credentialID = "credential_id"
         case notAfter = "not_after", eNotAfter = "e_not_after", pNotAfter = "p_not_after"
     }
+
+    var text: URLSessionWebSocketTask.Message { .string(String(decoding: try! JSONEncoder().encode(self), as: UTF8.self)) }
 }
 
 /// A control message to repeat until the node confirms it. A stalled one no longer carries the pair.
@@ -59,10 +61,7 @@ private final class Link: Request {
         (id, signingKey, self.socket, self.notAfter) = (node.id, node.signingKey, socket, notAfter)
     }
 
-    func send(_ message: RouteMessage) {
-        guard let text = try? JSONEncoder().encode(message) else { return }
-        socket.enqueue(.string(String(decoding: text, as: UTF8.self)))
-    }
+    func send(_ message: RouteMessage) { socket.enqueue(message.text) }
 }
 
 private final class Route: Request {
@@ -86,7 +85,10 @@ private final class Pair {
     var askedAt: ContinuousClock.Instant?, heard = false
     let save: @Sendable (Data) throws -> Void, send: @Sendable (Data) -> Void
     let routed: @Sendable (Data) -> Void, receive: @Sendable (Data, RelayKind, Data) -> Void
+    let opening: @Sendable () -> Data?
     var peerCertificate: Data, selection: RelayNodeSelection, routes: [Data: Route] = [:]
+    /// The nodes the pair wants, and when to repeat a `route` that went out before the node was ready.
+    var wanted: Set<Data> = [], repeatAt: [Data: ContinuousClock.Instant] = [:]
     /// When this end's certificate goes to the peer next, and whether the peer confirmed the last one.
     var certificateAt: ContinuousClock.Instant?, acknowledged = false
 
@@ -94,10 +96,10 @@ private final class Pair {
 
     init(record: Data, peer: Data, peerKey: Data, isE: Bool, peerCertificate: Data, save: @escaping @Sendable (Data) throws -> Void,
          send: @escaping @Sendable (Data) -> Void, routed: @escaping @Sendable (Data) -> Void,
-         receive: @escaping @Sendable (Data, RelayKind, Data) -> Void) {
+         receive: @escaping @Sendable (Data, RelayKind, Data) -> Void, opening: @escaping @Sendable () -> Data?) {
         (self.record, self.peer, self.isE, self.peerCertificate) = (record, peer, isE, peerCertificate)
         self.peerKey = peerKey
-        (self.save, self.send, self.routed, self.receive) = (save, send, routed, receive)
+        (self.save, self.send, self.routed, self.receive, self.opening) = (save, send, routed, receive, opening)
         selection = RelayNodeSelection(credentialID: record.prefix(32))
     }
 }
@@ -145,6 +147,8 @@ public actor RelayRoutes {
     private var validUntil: Int64 = 0
     /// Whether each node that answered a dial, or let it fail, refused this end's current certificate.
     private var refusals: [Data: Bool] = [:]
+    /// Nodes that got early messages and have not answered `ready` since.
+    private var early: Set<Data> = []
     private var asking: Task<Void, Never>?, askedAt: ContinuousClock.Instant?, askGap = Duration.zero, revoked = false
 
     /// `onEnvelope` takes each envelope in the order its node sent it. Return quickly: the routes wait for it.
@@ -183,18 +187,20 @@ public actor RelayRoutes {
     }
 
     /// Also calls `routed` when a node newly routes the pair, and `receive` with the payload of each envelope
-    /// from the peer. The payload is not authenticated.
+    /// from the peer. The payload is not authenticated. `opening` returns the envelope to send as soon as a node may
+    /// route the pair, before it says so.
     func addPair(record: Data, peerCertificate: Data, peerKey: Data,
                  savePeerCertificate: @escaping @Sendable (Data) throws -> Void,
                  send: @escaping @Sendable (Data) -> Void, routed: @escaping @Sendable (_ nodeID: Data) -> Void,
-                 receive: @escaping @Sendable (_ nodeID: Data, _ kind: RelayKind, _ payload: Data) -> Void) throws {
+                 receive: @escaping @Sendable (_ nodeID: Data, _ kind: RelayKind, _ payload: Data) -> Void,
+                 opening: @escaping @Sendable () -> Data? = { nil }) throws {
         let e = record.dropFirst(32).prefix(32), p = record.dropFirst(64).prefix(32), own = certificate.prefix(32)
         let peer = own == e ? p : e
         guard record.count == 224, own == e || own == p, peerCertificate.prefix(32) == peer else {
             throw RelayError.invalidMessage
         }
         let pair = Pair(record: record, peer: peer, peerKey: peerKey, isE: own == e, peerCertificate: peerCertificate,
-                        save: savePeerCertificate, send: send, routed: routed, receive: receive)
+                        save: savePeerCertificate, send: send, routed: routed, receive: receive, opening: opening)
         pair.validUntil = Self.validity(peerCertificate, in: store)
         pairs[record.prefix(32)] = pair
         update()
@@ -443,7 +449,7 @@ public actor RelayRoutes {
             }
         }
         for pair in pairs.values {
-            let (e, p) = pair.isE ? (certificate, pair.peerCertificate) : (pair.peerCertificate, certificate)
+            let (e, p) = certificates(pair)
             recheck(pair.validUntil)
             for route in pair.routes.values {
                 if store.now() > pair.validUntil {
@@ -453,10 +459,7 @@ public actor RelayRoutes {
                 } else if route.e == expiry(e), route.p == expiry(p) {
                     route.confirm()
                 } else {
-                    send(route, on: route.link, expiring: min(route.e, route.p)) {
-                        RouteMessage(type: "route", record: hexadecimal(pair.record), eCertificate: hexadecimal(e),
-                                     pCertificate: hexadecimal(p))
-                    }
+                    send(route, on: route.link, expiring: min(route.e, route.p)) { request(for: pair) }
                 }
             }
             wake(at: place(pair, at: now))
@@ -482,6 +485,27 @@ public actor RelayRoutes {
         }
     }
 
+    private func certificates(_ pair: Pair) -> (e: Data, p: Data) {
+        pair.isE ? (certificate, pair.peerCertificate) : (pair.peerCertificate, certificate)
+    }
+
+    private func request(for pair: Pair) -> RouteMessage {
+        let (e, p) = certificates(pair)
+        return RouteMessage(type: "route", record: hexadecimal(pair.record), eCertificate: hexadecimal(e),
+                            pCertificate: hexadecimal(p))
+    }
+
+    /// What to send right behind `authenticate`: each pair's `route`, and P's first handshake message. Nothing if the
+    /// last dial ended on them, since a node that closes with messages unread loses the error that says why.
+    private func earlyMessages(on nodeID: Data) -> [URLSessionWebSocketTask.Message] {
+        guard !early.contains(nodeID) else { return [] }
+        return pairs.values.filter { $0.wanted.contains(nodeID) && store.now() <= $0.validUntil }.flatMap { pair in
+            early.insert(nodeID)
+            pair.repeatAt[nodeID] = dialing.now() + resendAfter
+            return [request(for: pair).text] + (pair.opening().map { [.data($0)] } ?? [])
+        }
+    }
+
     /// Dials and routes the pair's open windows. Returns when to look again.
     private func place(_ pair: Pair, at now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
         let active = pair.active.map(\.selectable)
@@ -489,12 +513,14 @@ public actor RelayRoutes {
         guard let list = store.currentNodes, let selected = try? pair.selection.select(at: now, from: list, routes: active)
         else { return nil }
         let wanted = Set(selected.connect.map(\.id) + selected.retainedRoutes.map(\.nodeID))
-        pair.routes = pair.routes.filter { wanted.contains($0.key) }
+        (pair.wanted, pair.routes) = (wanted, pair.routes.filter { wanted.contains($0.key) })
         var next = selected.nextCheckAt
         for node in selected.connect where pair.routes[node.id] == nil {
             if let link = links[node.id] {
-                pair.routes[node.id] = Route(link)
-                next = now // Another pass sends the `route`.
+                let route = Route(link)
+                route.sendAt = pair.repeatAt.removeValue(forKey: node.id)
+                pair.routes[node.id] = route
+                next = now // Another pass sends the `route`, unless it went out early.
             } else if let at = dial(node, at: now) {
                 next = min(next ?? at, at)
             }
@@ -552,10 +578,14 @@ public actor RelayRoutes {
         let certificate = certificate
         var connection: (socket: RelaySocket, nodeID: Data)?
         var refused = false
+        let plain = early.contains(node.id)
+        for pair in pairs.values { pair.repeatAt[node.id] = nil }
         if let url = dialing.nodeURL(node) {
             do {
                 connection = try await RelaySocket.connect(to: url, store: store, certificate: certificate, signedBy: signer,
-                                                           dialing: dialing)
+                                                           dialing: dialing) { [weak self] nodeID in
+                    nodeID == node.id ? await self?.earlyMessages(on: nodeID) ?? [] : []
+                }
             } catch { refused = error as? RelayError == .rejected("certificate_invalid") }
         }
         dials[node.id] = nil
@@ -563,6 +593,7 @@ public actor RelayRoutes {
         if let connection, connection.nodeID == node.id, !closed {
             let link = Link(node, connection.socket, notAfter: expiry(certificate))
             links[node.id] = link
+            early.remove(node.id)
             update()
             while let message = try? await link.socket.receiveMessage() { take(message, from: link) }
             (links[node.id], refusals[node.id]) = (nil, nil)
@@ -570,7 +601,9 @@ public actor RelayRoutes {
             for credentialID in pending.keys { pending[credentialID]?.waits[node.id] = nil }
         }
         connection?.socket.close()
-        dialAt[node.id] = dialing.now() + resendAfter
+        // A dial that ended on early messages is repeated at once without them.
+        let again = connection == nil && !refused && !plain && early.contains(node.id)
+        dialAt[node.id] = dialing.now() + (again ? .zero : resendAfter)
         update()
     }
 

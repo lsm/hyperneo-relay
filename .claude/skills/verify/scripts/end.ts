@@ -21,7 +21,7 @@ store.updateRevocations(bytes("revocations"));
 const key = createPrivateKey({ format: "der", type: "pkcs8",
   key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), bytes("signing_seed")]) });
 const routes = new RelayRoutes(store, { certificate: bytes("certificate"), key },
-  { open: url => new WebSocket(`ws://127.0.0.1:${new URL(url).port}/v1/connect`) });
+  { open: url => new WebSocket(`ws://127.0.0.1:${new URL(url).port}${bytes("path")}`) });
 
 let returned = () => {};
 let arrived = 0;

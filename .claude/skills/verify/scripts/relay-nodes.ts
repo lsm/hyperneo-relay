@@ -8,14 +8,16 @@ import type { Duplex } from "node:stream";
 
 export type Side = "e" | "p";
 export type Shape = {
-  /** One-way delay in milliseconds between each end and every node. */
+  /** One-way delay in milliseconds between each end and every node, for every message and the WebSocket upgrade. */
   delay: Record<Side, number>;
-  /** More one-way delay through each node. The length is the number of nodes. */
+  /** More one-way delay from end to end through each node. The length is the number of nodes. */
   nodeDelay: number[];
   /** Each end's upload rate, shared by its connections to all nodes. */
   mbit: Record<Side, number>;
   /** Loses every nth large envelope. 0 loses none. */
   dropEvery: number;
+  /** P starts with a node list from five minutes ago, as after a pause. The nodes hold the re-signed one. */
+  staleLists: boolean;
 };
 /** Envelopes and bytes one end sent. Lost ones count, since they used its upload. */
 export type Sent = { envelopes: number; bytes: number; large: number; lost: number };
@@ -44,6 +46,15 @@ function core() {
       sign(null, message, pq.privateKey)]);
   };
   return { publicKey, seal };
+}
+
+/** Runs callbacks after their delays, in the order given even if a later delay is shorter. */
+function line() {
+  const queue: (() => void)[] = [];
+  return (delay: number, run: () => void) => {
+    queue.push(run);
+    setTimeout(() => queue.shift()!(), delay);
+  };
 }
 
 /** Reads and writes WebSocket messages on an upgraded connection. */
@@ -105,7 +116,10 @@ export async function startRelay(shape: Shape) {
   /** When each end's upload is free again. */
   const free: Record<Side, number> = { e: 0, p: 0 };
   const problems: string[] = [];
-  let lists = { nodes: Buffer.alloc(0), revocations: Buffer.alloc(0) };
+  let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0) };
+
+  const connected = Promise.withResolvers<void>();
+  let routes = 0;
 
   type Peer = ReturnType<typeof webSocket> & { routed: boolean };
   const nodes = await Promise.all(shape.nodeDelay.map(async nodeDelay => {
@@ -115,14 +129,18 @@ export async function startRelay(shape: Shape) {
     const server = createServer((_, response) => response.writeHead(404).end());
     server.on("upgrade", (request, socket: Duplex) => {
       sockets.add(socket);
+      const from: Side = request.url!.endsWith("?e") ? "e" : "p";
+      const oneWay = (side: Side) => shape.delay[side] + nodeDelay / 2;
+      const [up, down] = [line(), line()];
       const accept = createHash("sha1").update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      down(2 * oneWay(from), () => socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`));
       const challenge = randomBytes(32);
       let side: Side | undefined;
       const refuse = (code: string) => {
         problems.push(code);
         peer.text({ type: "error", code });
-        socket.end();
+        down(oneWay(from), () => socket.end());
       };
       const control = (message: any) => {
         const field = (name: string) => Buffer.from(String(message[name] ?? ""), "hex");
@@ -132,7 +150,7 @@ export async function startRelay(shape: Shape) {
             node_list_seq: 1, node_list_issued_at: now, revocation_seq: 1 });
         } else if (message.type === "authenticate") {
           const found = (["e", "p"] as const).find(side => ends[side].certificate.equals(field("certificate")));
-          if (!found || !verify(null, Buffer.concat([text("relay-v1/connect\0"), ends[found].id, challenge, id]),
+          if (!found || found !== from || !verify(null, Buffer.concat([text("relay-v1/connect\0"), ends[found].id, challenge, id]),
             ends[found].signing.publicKey, field("signature"))) return refuse("certificate_invalid");
           side = found;
           peers.set(side, peer);
@@ -142,6 +160,7 @@ export async function startRelay(shape: Shape) {
         } else if (message.type === "route" && side) {
           if (!field("record").equals(record) || !field("e_cert").equals(ends.e.certificate) ||
             !field("p_cert").equals(ends.p.certificate)) return refuse("pair_not_allowed");
+          if (side === "e" && !peer.routed && ++routes === shape.nodeDelay.length) connected.resolve();
           peer.routed = true;
           peer.text({ type: "routed", credential_id: credential.toString("hex"),
             e_not_after: ends.e.notAfter, p_not_after: ends.p.notAfter });
@@ -153,16 +172,19 @@ export async function startRelay(shape: Shape) {
           !envelope.subarray(32, 64).equals(ends[side].id) || envelope.readUInt16BE(70) !== envelope.length - 72) {
           return refuse("invalid_message");
         }
-        const count = sent[side], at = performance.now();
+        const count = sent[side];
         count.envelopes++;
         count.bytes += envelope.length;
-        free[side] = Math.max(free[side], at) + envelope.length * 8 / (shape.mbit[side] * 1_000);
         if (envelope.length > largeEnvelope && ++count.large % shape.dropEvery === 0) return void count.lost++;
-        // One end's envelopes through one node all wait the same time after their upload, so they stay in order.
-        setTimeout(() => peers.get(other)?.binary(envelope), free[side] - at + shape.delay.e + shape.delay.p + nodeDelay);
+        peers.get(other)?.binary(envelope);
       };
-      const peer: Peer = Object.assign(webSocket(socket, (data, binary) => binary ? forward(data) : control(JSON.parse(data.toString()))),
-        { routed: false });
+      const { text: sendText, binary: sendBinary } = webSocket(socket, (data, binary) => {
+        const at = performance.now();
+        free[from] = Math.max(free[from], at) + data.length * 8 / (shape.mbit[from] * 1_000);
+        up(free[from] - at + oneWay(from), () => binary ? forward(data) : control(JSON.parse(data.toString())));
+      });
+      const peer: Peer = { routed: false, text: message => down(oneWay(from), () => sendText(message)),
+        binary: data => down(oneWay(from), () => sendBinary(data)) };
       socket.on("close", () => {
         sockets.delete(socket);
         if (side && peers.get(side) === peer) peers.delete(side);
@@ -175,9 +197,12 @@ export async function startRelay(shape: Shape) {
     return { entry, close: () => { for (const socket of sockets) socket.destroy(); server.close(); } };
   }));
 
+  const linkKey = randomBytes(32);
+  const nodeList = (issuedAt: number) => seal("relay-v1/node-list\0", Buffer.concat([u64(1), u64(issuedAt), u64(issuedAt + day - 60),
+    u16(nodes.length), ...nodes.map(node => node.entry), Buffer.of(0), Buffer.of(1), linkKey]));
   lists = {
-    nodes: seal("relay-v1/node-list\0", Buffer.concat([u64(1), u64(now), u64(now + day - 60), u16(nodes.length),
-      ...nodes.map(node => node.entry), Buffer.of(0), Buffer.of(1), randomBytes(32)])),
+    nodes: nodeList(now),
+    stale: nodeList(now - 300),
     revocations: seal("relay-v1/revocations\0", Buffer.concat([u64(1), u64(now), u32(0), u32(0), u32(0)])),
   };
 
@@ -185,11 +210,15 @@ export async function startRelay(shape: Shape) {
     sent,
     /** Every refusal, from a node or an end. A good run has none. */
     problems,
+    /** Resolves once every node routes the pair for E. */
+    connected: connected.promise,
     fixture(side: Side) {
       const own = ends[side], peer = ends[side === "e" ? "p" : "e"];
-      return Object.fromEntries(Object.entries({ core_key: coreKey, node_list: lists.nodes, revocations: lists.revocations, record,
+      return Object.fromEntries(Object.entries({ core_key: coreKey,
+        node_list: shape.staleLists && side === "p" ? lists.stale : lists.nodes, revocations: lists.revocations, record,
         pair_secret: pairSecret, certificate: own.certificate, signing_seed: seed(own.signing.privateKey),
-        static_seed: seed(own.box.privateKey), peer_certificate: peer.certificate, peer_static: peer.boxKey })
+        static_seed: seed(own.box.privateKey), peer_certificate: peer.certificate, peer_static: peer.boxKey,
+        path: text(`/v1/connect?${side}`) })
         .map(([name, value]) => [name, value.toString("hex")]));
     },
     close() { for (const node of nodes) node.close(); },

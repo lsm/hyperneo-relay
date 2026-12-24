@@ -114,7 +114,8 @@ nonisolated func run() async throws {
     let store = try RelayListStore(directory: directory, trusted: [fixture["core_key"]!], snapshot: fixture["node_list"]!)
     _ = try store.updateRevocations(fixture["revocations"]!)
     var dialing = RelayDialing()
-    dialing.nodeURL = { URL(string: "ws://127.0.0.1:\($0.port)/v1/connect") }
+    let path = String(decoding: fixture["path"]!, as: UTF8.self)
+    dialing.nodeURL = { URL(string: "ws://127.0.0.1:\($0.port)\(path)") }
     let routes = RelayRoutes(store: store, certificate: fixture["certificate"]!,
                              signedBy: try Curve25519.Signing.PrivateKey(rawRepresentation: fixture["signing_seed"]!),
                              dialing: dialing) { _, _ in }

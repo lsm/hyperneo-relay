@@ -50,7 +50,7 @@ export type RelayNotice = {
 type Message = { started: boolean; resolve(): void; reject(error: Error): void };
 type Outgoing = { message: Message; last: boolean; body: Uint8Array; sentAt: number; node?: string };
 type Transport = Awaited<ReturnType<typeof replySessionV1>>["session"];
-type Attempt = { at: number; noise?: Awaited<ReturnType<typeof beginSessionV1>> };
+type Attempt = { at: number; begun: Promise<void>; noise?: Awaited<ReturnType<typeof beginSessionV1>> };
 type Reply = { ephemeral: string; node: string; message2: Uint8Array; expires: number };
 
 /** Data in both directions. It continues into a replacement session unless the ends settle on a new generation. */
@@ -130,6 +130,7 @@ export class RelaySession {
       // A session's first frame is a heartbeat. The routes repeat a frame dropped here.
       send: frame => { if (this.#live?.sent.size) this.#transmit(frame, this.#targets(this.#live)); },
       routed: nodeId => this.#routed(nodeId),
+      opening: send => void this.#opening(send),
       receive: (nodeId, kind, payload) => this.#receive(nodeId, kind, payload) });
     this.#update();
   }
@@ -301,9 +302,16 @@ export class RelaySession {
       }
       for (const { nodeId } of routes) this.#heartbeat(nodeId);
     } else if (this.#isP) {
-      if (!this.#attempt || now - this.#attempt.at >= freshKeyAfter) void this.#begin(now);
-      else this.#offer();
+      void this.#freshAttempt(now).begun.then(() => this.#offer());
     }
+  }
+
+  /** Sends message 1 to a node that has yet to confirm the pair's route. It goes out again once the node does. */
+  async #opening(send: (envelope: Uint8Array<ArrayBuffer>) => void) {
+    if (!this.#isP || this.#live || this.#closed) return;
+    const attempt = this.#freshAttempt(performance.now());
+    await attempt.begun;
+    if (this.#attempt === attempt) send(this.#wrap(1, attempt.noise!.message1));
   }
 
   /** A node newly routes the pair. */
@@ -314,13 +322,14 @@ export class RelaySession {
     this.#update();
   }
 
-  async #begin(now: number) {
+  #freshAttempt(now: number) {
+    if (this.#attempt && now - this.#attempt.at < freshKeyAfter) return this.#attempt;
     this.#attempt?.noise?.close();
-    const attempt: Attempt = this.#attempt = { at: now };
-    const noise = await beginSessionV1(this.#keys);
-    if (this.#attempt !== attempt) return noise.close();
-    attempt.noise = noise;
-    this.#offer();
+    const attempt: Attempt = this.#attempt = { at: now, begun: beginSessionV1(this.#keys).then(noise => {
+      if (this.#attempt === attempt) attempt.noise = noise;
+      else noise.close();
+    }) };
+    return attempt;
   }
 
   /** Sends message 1 through one node, or through every node that routes the pair. */
@@ -373,6 +382,17 @@ export class RelaySession {
       this.#candidates.push(session);
     }
     this.#envelope(nodeId, 1, session.reply!.message2);
+    // P sends no data before it has our offer, so that goes along, once per node. The generation can change only
+    // when a session starts, which drops the other candidates, or while the live one is undecided.
+    if (session === this.#live || this.#live?.decided === false || [...session.sent.values()].some(sent => sent.node === node)) return;
+    let offer;
+    try {
+      [offer] = session.transport.seal(this.#status(nodeId, none, this.#stream.generation));
+    } catch {
+      return this.#drop(session); // P took too long to confirm these keys.
+    }
+    session.sent.set(offer.readBigUInt64BE(), { node, at: performance.now() });
+    this.#envelope(nodeId, 2, offer);
   }
 
   #open(nodeId: Uint8Array, payload: Uint8Array) {
@@ -501,11 +521,14 @@ export class RelaySession {
   }
 
   #envelope(nodeId: Uint8Array, kind: number, payload: Uint8Array) {
+    this.#routes.routes(this.#credential).find(route => hex(route.nodeId) === hex(nodeId))?.send(this.#wrap(kind, payload));
+  }
+
+  #wrap(kind: number, payload: Uint8Array) {
     const [, e, p] = this.#keys.pair;
     const head = Buffer.alloc(8);
     head[0] = kind;
     head.writeUInt16BE(payload.length, 6);
-    this.#routes.routes(this.#credential).find(route => hex(route.nodeId) === hex(nodeId))
-      ?.send(Buffer.concat([...(this.#isP ? [e, p] : [p, e]), head, payload]));
+    return Buffer.concat([...(this.#isP ? [e, p] : [p, e]), head, payload]);
   }
 }

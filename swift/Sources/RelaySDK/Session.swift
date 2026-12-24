@@ -151,7 +151,8 @@ public actor RelayPairSession {
             record: record, peerCertificate: peerCertificate, peerKey: pin, savePeerCertificate: savePeerCertificate,
             send: { [weak self] frame in self?.assumeIsolated { $0.send(frame: frame) } },
             routed: { [weak self] nodeID in self?.assumeIsolated { $0.routed(nodeID) } },
-            receive: { [weak self] nodeID, kind, payload in self?.assumeIsolated { $0.receive(payload, kind, from: nodeID) } })
+            receive: { [weak self] nodeID, kind, payload in self?.assumeIsolated { $0.receive(payload, kind, from: nodeID) } },
+            opening: { [weak self] in self?.assumeIsolated { $0.opening() } })
         update()
     }
 
@@ -315,9 +316,20 @@ public actor RelayPairSession {
             live.sent = live.sent.filter { now - $0.value.at <= recent }
             for target in targets { heartbeat(through: target) }
         } else if isP {
-            if attempt.map({ now - $0.at >= freshKeyAfter }) ?? true { attempt = begin(at: now) }
+            refreshAttempt(at: now)
             for target in targets { offer(through: target) }
         }
+    }
+
+    private func refreshAttempt(at now: Instant) {
+        if attempt.map({ now - $0.at >= freshKeyAfter }) ?? true { attempt = begin(at: now) }
+    }
+
+    /// Message 1 for a node that has yet to confirm the pair's route. It goes out again once the node does.
+    private func opening() -> Data? {
+        guard isP, live == nil, !closed else { return nil }
+        refreshAttempt(at: dialing.now())
+        return attempt.flatMap { try? RelayEnvelope.encode($0.message1, from: pair.p, to: pair.e, kind: .handshake) }
     }
 
     private func begin(at now: Instant) -> Attempt? {
@@ -371,18 +383,27 @@ public actor RelayPairSession {
     /// Answers the first copy of a message 1, and later copies with the same reply.
     private func answer(_ message1: Data, from nodeID: Data) {
         let now = dialing.now(), ephemeral = message1.prefix(32)
-        var reply = (candidates + [live].compactMap(\.self)).compactMap(\.reply).first { $0.ephemeral == ephemeral }
-        if reply == nil {
+        var session = (candidates + [live].compactMap(\.self)).first { $0.reply?.ephemeral == ephemeral }
+        if session == nil {
             // A node that replays old handshakes fills only its own places and displaces nothing.
             guard candidates.count(where: { $0.reply?.nodeID == nodeID }) < maxCandidatesPerNode else { return }
             guard let handshake = try? RelayHandshake(pair: pair, secret: secret, role: .responder, pairSecret: pairSecret),
                   (try? handshake.read(message1)) != nil, let message2 = try? handshake.write(),
                   let transport = try? handshake.session(pinnedTo: pin) else { return }
-            let answered = Reply(ephemeral: ephemeral, nodeID: nodeID, message2: message2, expires: now + unconfirmedFor)
-            candidates.append(LiveSession(transport, reply: answered, at: now))
-            reply = answered
+            let reply = Reply(ephemeral: ephemeral, nodeID: nodeID, message2: message2, expires: now + unconfirmedFor)
+            let answered = LiveSession(transport, reply: reply, at: now)
+            candidates.append(answered)
+            session = answered
         }
-        if let reply, let target = target(nodeID) { envelope(reply.message2, .handshake, through: target) }
+        guard let session, let reply = session.reply, let target = target(nodeID) else { return }
+        envelope(reply.message2, .handshake, through: target)
+        // P sends no data before it has our offer, so that goes along, once per node. The generation can change only
+        // when a session starts, which drops the other candidates, or while the live one is undecided.
+        guard session !== live, live?.decided ?? true, !session.sent.values.contains(where: { $0.nodeID == nodeID }),
+              let offer = try? session.transport.seal(status(nodeID, counter: none, offered: stream.generation).frame).first
+        else { return }
+        session.sent[uint64(offer, at: 0)] = (nodeID, now)
+        envelope(offer, .data, through: target)
     }
 
     private func open(_ payload: Data, from nodeID: Data) {

@@ -209,8 +209,10 @@ private func sessionVectors() throws -> Fixture {
     #expect(try oldLive.openV1(v1.bytes("forged_frame")) == nil)
     #expect(throws: RelayError.handshakeFailed) { try provisional.seal(Data("still provisional".utf8)) }
     #expect(try oldLive.seal(v1.bytes("heartbeat")).count == 1)
+    let offer = try #require(provisional.seal(v1.bytes("heartbeat")).first)
     try start.read(second)
     let (live, heartbeat) = try start.startSession(pinnedTo: ePin, heartbeat: v1.bytes("heartbeat"))
+    #expect(try live.openV1(offer) == v1.bytes("heartbeat"))
     #expect(heartbeat == v1.bytes("first_frame"))
     let data = Data([1] + Array(repeating: 0, count: 8)) + Data("hello E".utf8)
     let frame = try #require(live.seal(data).first)

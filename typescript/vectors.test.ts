@@ -150,7 +150,9 @@ test("v1 derives the pin secret and authenticates a provisional session", async 
   assert.equal(computer.session.open(bytes(v1.forged_frame)), undefined);
   assert.equal(oldComputer.session.open(bytes(v1.forged_frame)), undefined);
   assert.throws(() => computer.session.seal(Buffer.from("still provisional")), /handshake_failed/);
+  const [offer] = computer.session.seal(bytes(v1.heartbeat));
   const ready = phone.finish(computer.message2, bytes(v1.heartbeat));
+  assert.deepEqual(ready.session.open(offer), bytes(v1.heartbeat));
   assert.deepEqual(ready.heartbeat, bytes(v1.first_frame));
   const data = Buffer.concat([Buffer.of(1), Buffer.alloc(8), Buffer.from("hello E")]);
   assert.deepEqual(ready.session.seal(data), [bytes(v1.second_frame)]);
