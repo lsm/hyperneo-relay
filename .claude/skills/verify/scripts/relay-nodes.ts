@@ -1,0 +1,197 @@
+// Relay v1 nodes on loopback for the verify journeys, with a throwaway core that signs one pair's certificates.
+// They check what a node checks before it forwards: each end's certificate proof and the signed pair record.
+// They have no TLS, pending pairing, renewal or core requests.
+import { createHash, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+
+export type Side = "e" | "p";
+export type Shape = {
+  /** One-way delay in milliseconds between each end and every node. */
+  delay: Record<Side, number>;
+  /** More one-way delay through each node. The length is the number of nodes. */
+  nodeDelay: number[];
+  /** Each end's upload rate, shared by its connections to all nodes. */
+  mbit: Record<Side, number>;
+  /** Loses every nth large envelope. 0 loses none. */
+  dropEvery: number;
+};
+/** Envelopes and bytes one end sent. Lost ones count, since they used its upload. */
+export type Sent = { envelopes: number; bytes: number; large: number; lost: number };
+
+/** Only full data chunks are larger. The nodes cannot read frames, so the size is what tells them apart.
+ * A certificate frame, sent five seconds after the start, is about 3,600 bytes. */
+const largeEnvelope = 65_000;
+
+const sha = (name: string, ...parts: Uint8Array[]) => createHash(name).update(Buffer.concat(parts)).digest();
+const text = (value: string) => Buffer.from(value);
+const u64 = (value: number) => { const out = Buffer.alloc(8); out.writeBigInt64BE(BigInt(value)); return out; };
+const u32 = (value: number) => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
+const u16 = (value: number) => { const out = Buffer.alloc(2); out.writeUInt16BE(value); return out; };
+const rawPublic = (key: KeyObject, length: number) => key.export({ format: "der", type: "spki" }).subarray(-length);
+const seed = (key: KeyObject) => key.export({ format: "der", type: "pkcs8" }).subarray(-32);
+const day = 86_400;
+
+function core() {
+  const ed = generateKeyPairSync("ed25519");
+  const pq = generateKeyPairSync("ml-dsa-65");
+  const publicKey = Buffer.concat([rawPublic(ed.publicKey, 32), rawPublic(pq.publicKey, 1952)]);
+  const seal = (domain: string, body: Buffer) => {
+    const message = Buffer.concat([text(domain), body]);
+    return Buffer.concat([body, sha("sha256", publicKey).subarray(0, 8),
+      sign(null, Buffer.concat([text("relay-v1/core-ed25519-sha512\0"), sha("sha512", message)]), ed.privateKey),
+      sign(null, message, pq.privateKey)]);
+  };
+  return { publicKey, seal };
+}
+
+/** Reads and writes WebSocket messages on an upgraded connection. */
+function webSocket(socket: Duplex, onMessage: (data: Buffer, binary: boolean) => void) {
+  let input = Buffer.alloc(0), parts: Buffer[] = [], binary = false;
+  const frame = (opcode: number, data: Buffer) => {
+    const head = data.length < 126 ? Buffer.of(0x80 | opcode, data.length)
+      : data.length < 65_536 ? Buffer.concat([Buffer.of(0x80 | opcode, 126), u16(data.length)])
+      : Buffer.concat([Buffer.of(0x80 | opcode, 127), u64(data.length)]);
+    if (socket.writable) socket.write(Buffer.concat([head, data]));
+  };
+  socket.on("error", () => socket.destroy());
+  socket.on("data", (chunk: Buffer) => {
+    input = Buffer.concat([input, chunk]);
+    while (input.length >= 2) {
+      const short = input[1] & 127, lengthBytes = short === 126 ? 2 : short === 127 ? 8 : 0;
+      const start = 2 + lengthBytes + 4;
+      if (input.length < start) return;
+      const length = short === 126 ? input.readUInt16BE(2) : short === 127 ? Number(input.readBigUInt64BE(2)) : short;
+      if (input.length < start + length) return;
+      const [mask, data] = [input.subarray(start - 4, start), Buffer.from(input.subarray(start, start + length))];
+      const [last, opcode] = [input[0] >= 0x80, input[0] & 15];
+      input = input.subarray(start + length);
+      for (let i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
+      if (opcode === 8) return void socket.end(Buffer.of(0x88, 0));
+      if (opcode === 9) frame(10, data);
+      if (opcode > 2) continue;
+      if (opcode) binary = opcode === 2;
+      parts.push(data);
+      if (!last) continue;
+      const message = Buffer.concat(parts);
+      parts = [];
+      onMessage(message, binary);
+    }
+  });
+  return { text: (message: object) => frame(1, text(JSON.stringify(message))), binary: (data: Buffer) => frame(2, data) };
+}
+
+/** Starts the nodes. `fixture` is everything one end needs to run the pair's session over them. */
+export async function startRelay(shape: Shape) {
+  const { publicKey: coreKey, seal } = core();
+  const now = Math.floor(Date.now() / 1_000);
+  const pairSecret = randomBytes(32), credential = randomBytes(32), account = randomBytes(32);
+
+  const endpoint = () => {
+    const signing = generateKeyPairSync("ed25519"), box = generateKeyPairSync("x25519");
+    const [key, boxKey] = [rawPublic(signing.publicKey, 32), rawPublic(box.publicKey, 32)];
+    const id = sha("sha256", key), notAfter = now + day - 60;
+    const certificate = seal("relay-v1/endpoint-cert\0",
+      Buffer.concat([id, key, boxKey, account, Buffer.of(0), u64(now - 60), u64(notAfter), u64(1)]));
+    return { id, signing, boxKey, box, certificate, notAfter };
+  };
+  const ends = { e: endpoint(), p: endpoint() };
+  const pair = Buffer.concat([credential, ends.e.id, ends.p.id]);
+  const signPair = (side: Side) => sign(null, Buffer.concat([text("relay-v0/pair\0"), pair]), ends[side].signing.privateKey);
+  const record = Buffer.concat([pair, signPair("p"), signPair("e")]);
+
+  const sent: Record<Side, Sent> = { e: { envelopes: 0, bytes: 0, large: 0, lost: 0 }, p: { envelopes: 0, bytes: 0, large: 0, lost: 0 } };
+  /** When each end's upload is free again. */
+  const free: Record<Side, number> = { e: 0, p: 0 };
+  const problems: string[] = [];
+  let lists = { nodes: Buffer.alloc(0), revocations: Buffer.alloc(0) };
+
+  type Peer = ReturnType<typeof webSocket> & { routed: boolean };
+  const nodes = await Promise.all(shape.nodeDelay.map(async nodeDelay => {
+    const key = generateKeyPairSync("ed25519"), id = randomBytes(32);
+    const peers = new Map<Side, Peer>();
+    const sockets = new Set<Duplex>();
+    const server = createServer((_, response) => response.writeHead(404).end());
+    server.on("upgrade", (request, socket: Duplex) => {
+      sockets.add(socket);
+      const accept = createHash("sha1").update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      const challenge = randomBytes(32);
+      let side: Side | undefined;
+      const refuse = (code: string) => {
+        problems.push(code);
+        peer.text({ type: "error", code });
+        socket.end();
+      };
+      const control = (message: any) => {
+        const field = (name: string) => Buffer.from(String(message[name] ?? ""), "hex");
+        if (message.type === "hello") {
+          peer.text({ type: "challenge", node_id: id.toString("hex"), challenge: challenge.toString("hex"),
+            node_signature: sign(null, Buffer.concat([text("relay-v1/node\0"), field("nonce"), challenge]), key.privateKey).toString("hex"),
+            node_list_seq: 1, node_list_issued_at: now, revocation_seq: 1 });
+        } else if (message.type === "authenticate") {
+          const found = (["e", "p"] as const).find(side => ends[side].certificate.equals(field("certificate")));
+          if (!found || !verify(null, Buffer.concat([text("relay-v1/connect\0"), ends[found].id, challenge, id]),
+            ends[found].signing.publicKey, field("signature"))) return refuse("certificate_invalid");
+          side = found;
+          peers.set(side, peer);
+          peer.text({ type: "ready" });
+        } else if (message.type === "get_lists") {
+          peer.text({ type: "lists", node_list: lists.nodes.toString("hex"), revocations: lists.revocations.toString("hex") });
+        } else if (message.type === "route" && side) {
+          if (!field("record").equals(record) || !field("e_cert").equals(ends.e.certificate) ||
+            !field("p_cert").equals(ends.p.certificate)) return refuse("pair_not_allowed");
+          peer.routed = true;
+          peer.text({ type: "routed", credential_id: credential.toString("hex"),
+            e_not_after: ends.e.notAfter, p_not_after: ends.p.notAfter });
+        } else if (message.type === "error") problems.push(`end reported ${message.code}`);
+      };
+      const forward = (envelope: Buffer) => {
+        const other = side === "e" ? "p" : "e";
+        if (!side || !peer.routed || envelope.length < 72 || !envelope.subarray(0, 32).equals(ends[other].id) ||
+          !envelope.subarray(32, 64).equals(ends[side].id) || envelope.readUInt16BE(70) !== envelope.length - 72) {
+          return refuse("invalid_message");
+        }
+        const count = sent[side], at = performance.now();
+        count.envelopes++;
+        count.bytes += envelope.length;
+        free[side] = Math.max(free[side], at) + envelope.length * 8 / (shape.mbit[side] * 1_000);
+        if (envelope.length > largeEnvelope && ++count.large % shape.dropEvery === 0) return void count.lost++;
+        // One end's envelopes through one node all wait the same time after their upload, so they stay in order.
+        setTimeout(() => peers.get(other)?.binary(envelope), free[side] - at + shape.delay.e + shape.delay.p + nodeDelay);
+      };
+      const peer: Peer = Object.assign(webSocket(socket, (data, binary) => binary ? forward(data) : control(JSON.parse(data.toString()))),
+        { routed: false });
+      socket.on("close", () => {
+        sockets.delete(socket);
+        if (side && peers.get(side) === peer) peers.delete(side);
+      });
+    });
+    await new Promise<void>(resolve => { server.listen(0, "127.0.0.1", resolve); });
+    const { port } = server.address() as AddressInfo;
+    const host = text("localhost");
+    const entry = Buffer.concat([id, rawPublic(key.publicKey, 32), Buffer.of(host.length), host, u16(port), u16(port === 1 ? 2 : 1)]);
+    return { entry, close: () => { for (const socket of sockets) socket.destroy(); server.close(); } };
+  }));
+
+  lists = {
+    nodes: seal("relay-v1/node-list\0", Buffer.concat([u64(1), u64(now), u64(now + day - 60), u16(nodes.length),
+      ...nodes.map(node => node.entry), Buffer.of(0), Buffer.of(1), randomBytes(32)])),
+    revocations: seal("relay-v1/revocations\0", Buffer.concat([u64(1), u64(now), u32(0), u32(0), u32(0)])),
+  };
+
+  return {
+    sent,
+    /** Every refusal, from a node or an end. A good run has none. */
+    problems,
+    fixture(side: Side) {
+      const own = ends[side], peer = ends[side === "e" ? "p" : "e"];
+      return Object.fromEntries(Object.entries({ core_key: coreKey, node_list: lists.nodes, revocations: lists.revocations, record,
+        pair_secret: pairSecret, certificate: own.certificate, signing_seed: seed(own.signing.privateKey),
+        static_seed: seed(own.box.privateKey), peer_certificate: peer.certificate, peer_static: peer.boxKey })
+        .map(([name, value]) => [name, value.toString("hex")]));
+    },
+    close() { for (const node of nodes) node.close(); },
+  };
+}
