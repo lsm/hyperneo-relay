@@ -235,6 +235,7 @@ private func sessionVectors() throws -> Fixture {
     #expect(fields.frame == heartbeat)
     #expect(Heartbeat(heartbeat) == fields)
     #expect(closeFrame == frames.bytes("close"))
+    #expect(earlyFrame == frames.bytes("early"))
     #expect(echoFrame(0x0102030405060708) == Data([5, 1, 2, 3, 4, 5, 6, 7, 8]))
 }
 
@@ -260,5 +261,25 @@ private func sessionVectors() throws -> Fixture {
         #expect(frames.map { Data($0.prefix(9)) } == expected.map { $0.bytes("header") })
         #expect(frames.map { Data(SHA256.hash(data: $0)) } == expected.map { $0.bytes("plaintext_sha256") })
         #expect(frames.map { $0.count + 24 } == expected.map { $0.fields["transport_payload_length"] as! Int })
+    }
+}
+
+@Test func sessionResendsFollowTheVectors() throws {
+    let vectors = try sessionVectors()["session_layer"]["acknowledgement"]
+    #expect(acknowledgeAfter == .milliseconds(vectors.fields["acknowledge_after_ms"] as! Int))
+    let waits = try #require(vectors.fields["resend_after"] as? [[String: Any]])
+    let arrivals = try #require(vectors.fields["arrived_copy"] as? [[String: Any]])
+    #expect(!waits.isEmpty && !arrivals.isEmpty)
+    for vector in waits {
+        let wait = resendAfter(trip: (vector["trip_ms"] as? Int).map { .milliseconds($0) },
+                               waits: (vector["waits_ms"] as! [Int]).map { .milliseconds($0) }, misses: vector["misses"] as! Int)
+        #expect(wait == .milliseconds(vector["resend_after_ms"] as! Int))
+    }
+    for vector in arrivals {
+        let copies = (vector["copies"] as! [[String: Any]]).map {
+            Copy(nodeID: Data(($0["node"] as! String).utf8), counter: ($0["counter"] as! NSNumber).uint64Value, at: .now, resend: false)
+        }
+        let arrived = arrivedCopy(copies, through: Data((vector["node"] as! String).utf8), (vector["counter"] as! NSNumber).uint64Value)
+        #expect(arrived?.counter == (vector["arrived"] as? Int).map { copies[$0].counter })
     }
 }

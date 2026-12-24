@@ -24,6 +24,9 @@ func dataFrame(_ sequence: UInt64, _ body: Data) -> Data { Data([1]) + bigEndian
 /// Returns a heartbeat's counter at once through the node it came through, so that the peer can time the round trip.
 func echoFrame(_ counter: UInt64) -> Data { Data([5]) + bigEndian(counter) }
 
+/// Tells the peer that this end acknowledges data early, so that the peer may resend early.
+let earlyFrame = Data([6])
+
 struct Heartbeat: Equatable {
     let nodeID: Data
     /// Highest counter received through this node in the last 15 seconds.

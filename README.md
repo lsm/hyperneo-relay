@@ -7,6 +7,7 @@ endpoints. Pairing and sessions use Noise, so the relay never sees plaintext.
 | Path | Contents |
 |---|---|
 | [`spec/protocol-v0.md`](spec/protocol-v0.md) | Protocol v0 specification |
+| [`spec/session-acknowledgement-v1.md`](spec/session-acknowledgement-v1.md) | How sessions acknowledge and resend data |
 | [`vectors/`](vectors) | Test vectors with synthetic keys |
 | [`typescript/`](typescript) | TypeScript SDK (`hyperneo-relay`), attached to each GitHub release as a built tarball |
 | [`swift/`](swift) and [`Package.swift`](Package.swift) | Swift SDK (`RelaySDK`); links from iOS 17 and macOS 14, relays on iOS 26 and macOS 26 |
@@ -17,11 +18,11 @@ The TypeScript SDK is not on npm. Install the tarball attached to the release,
 which includes the built Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.6/hyperneo-relay-0.3.6.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.7/hyperneo-relay-0.3.7.tgz
 ```
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.6")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.7")
 ```
 
 The SDKs also implement parts of a later protocol revision (signed node lists,

@@ -20,6 +20,8 @@ export type Shape = {
   staleLists: boolean;
   /** P's certificate was renewed after a revocation that P's list lacks, so P needs the nodes' list to use it. */
   raisedFloor: boolean;
+  /** The node that gets this many large envelopes first then forwards nothing, but stays connected. 0 stalls none. */
+  stallAfter: number;
 };
 /** Envelopes and bytes one end sent. Lost ones count, since they used its upload. */
 export type Sent = { envelopes: number; bytes: number; large: number; lost: number };
@@ -118,6 +120,7 @@ export async function startRelay(shape: Shape) {
   /** When each end's upload is free again. */
   const free: Record<Side, number> = { e: 0, p: 0 };
   const problems: string[] = [];
+  let stalls = 0;
   let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0), oldRevocations: Buffer.alloc(0) };
 
   const connected = Promise.withResolvers<void>();
@@ -128,6 +131,7 @@ export async function startRelay(shape: Shape) {
     const key = generateKeyPairSync("ed25519"), id = randomBytes(32);
     const peers = new Map<Side, Peer>();
     const sockets = new Set<Duplex>();
+    let carried = 0, stalled = false;
     const server = createServer((_, response) => response.writeHead(404).end());
     server.on("upgrade", (request, socket: Duplex) => {
       sockets.add(socket);
@@ -177,7 +181,9 @@ export async function startRelay(shape: Shape) {
         const count = sent[side];
         count.envelopes++;
         count.bytes += envelope.length;
-        if (envelope.length > largeEnvelope && ++count.large % shape.dropEvery === 0) return void count.lost++;
+        const large = envelope.length > largeEnvelope;
+        if (large && !stalled && ++carried === shape.stallAfter + 1 && shape.stallAfter && !stalls++) stalled = true;
+        if (large && ++count.large % shape.dropEvery === 0 || stalled) return void (count.lost += Number(large));
         peers.get(other)?.binary(envelope);
       };
       const { text: sendText, binary: sendBinary } = webSocket(socket, (data, binary) => {

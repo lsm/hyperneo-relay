@@ -7,11 +7,11 @@ It is not published to npm. Each GitHub release carries the built package,
 including the Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.6/hyperneo-relay-0.3.6.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.7/hyperneo-relay-0.3.7.tgz
 ```
 
 In `package.json` that is
-`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.6/hyperneo-relay-0.3.6.tgz"`.
+`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.7/hyperneo-relay-0.3.7.tgz"`.
 
 ```ts
 import { beginPair, replyPair, RelayListStore, connectNode } from "hyperneo-relay";

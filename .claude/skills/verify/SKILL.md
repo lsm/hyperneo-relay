@@ -45,6 +45,7 @@ Pick the files in `journeys/` that match the change and follow them. All of them
 | `--drop-every` | Lose every nth full data chunk | `0` (none) |
 | `--stale-lists` | P starts with a node list from five minutes ago | off |
 | `--raised-floor` | P's renewed certificate needs a newer revocation list than P holds | off |
+| `--stall-after` | The first node to get this many chunks then forwards nothing but stays connected | `0` (none) |
 | `--echoes` | One-byte round trips to time | `3` |
 
 A run ends with `PASS` and exit code 0, or `FAIL`, the problems and exit code 1.
