@@ -122,6 +122,8 @@ export async function startRelay(shape: Shape) {
   /** Large envelopes whose upload has ended. */
   const uploaded: Record<Side, number> = { e: 0, p: 0 };
   const problems: string[] = [];
+  /** Ends that are off the network, and whether their dials then get no answer rather than fail. */
+  const offline = new Map<Side, boolean>();
   let stalls = 0;
   let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0), oldRevocations: Buffer.alloc(0) };
 
@@ -132,12 +134,16 @@ export async function startRelay(shape: Shape) {
   const nodes = await Promise.all(shape.nodeDelay.map(async nodeDelay => {
     const key = generateKeyPairSync("ed25519"), id = randomBytes(32);
     const peers = new Map<Side, Peer>();
-    const sockets = new Set<Duplex>();
+    const sockets = new Map<Duplex, Side>();
     let carried = 0, stalled = false;
     const server = createServer((_, response) => response.writeHead(404).end());
     server.on("upgrade", (request, socket: Duplex) => {
-      sockets.add(socket);
       const from: Side = request.url!.endsWith("?e") ? "e" : "p";
+      sockets.set(socket, from);
+      if (offline.has(from)) {
+        socket.on("error", () => {});
+        return void (offline.get(from) || socket.destroy());
+      }
       const oneWay = (side: Side) => shape.delay[side] + nodeDelay / 2;
       const [up, down] = [line(), line()];
       const accept = createHash("sha1").update(request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
@@ -207,7 +213,8 @@ export async function startRelay(shape: Shape) {
     const { port } = server.address() as AddressInfo;
     const host = text("localhost");
     const entry = Buffer.concat([id, rawPublic(key.publicKey, 32), Buffer.of(host.length), host, u16(port), u16(port === 1 ? 2 : 1)]);
-    return { entry, close: () => { for (const socket of sockets) socket.destroy(); server.close(); } };
+    const drop = (side?: Side) => { for (const [socket, from] of sockets) if (!side || from === side) socket.destroy(); };
+    return { entry, drop, close: () => { drop(); server.close(); } };
   }));
 
   const linkKey = randomBytes(32);
@@ -236,6 +243,12 @@ export async function startRelay(shape: Shape) {
         path: text(`/v1/connect?${side}`) })
         .map(([name, value]) => [name, value.toString("hex")]));
     },
+    /** Drops this end's connections. Until `restore`, its dials fail, or with `hang` are never answered. */
+    cut(side: Side, hang = false) {
+      offline.set(side, hang);
+      for (const node of nodes) node.drop(side);
+    },
+    restore(side: Side) { offline.delete(side); },
     close() { for (const node of nodes) node.close(); },
   };
 }

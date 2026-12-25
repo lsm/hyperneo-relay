@@ -123,10 +123,18 @@ nonisolated func run() async throws {
     try await end.start(fixture, routes)
     while let line = try await lines.next() {
         let command = try JSONDecoder().decode(Command.self, from: Data(line.utf8))
-        switch command.op {
-        case "echo": try answer(await end.echo(command.count!))
-        case "bulk": try answer(await end.bulk(command.bytes!, window: command.window!))
-        default: try answer(await end.receive(command.bytes!))
+        if command.op == "network" {
+            await routes.networkReturned()
+            continue
+        }
+        Task {
+            do {
+                switch command.op {
+                case "echo": try answer(await end.echo(command.count!))
+                case "bulk": try answer(await end.bulk(command.bytes!, window: command.window!))
+                default: try answer(await end.receive(command.bytes!))
+                }
+            } catch { fatalError("\(error)") }
         }
     }
     await end.close()
