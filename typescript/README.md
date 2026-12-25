@@ -7,11 +7,11 @@ It is not published to npm. Each GitHub release carries the built package,
 including the Noise Wasm:
 
 ```sh
-npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.7/hyperneo-relay-0.3.7.tgz
+npm install https://github.com/lsm/hyperneo-relay/releases/download/v0.3.8/hyperneo-relay-0.3.8.tgz
 ```
 
 In `package.json` that is
-`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.7/hyperneo-relay-0.3.7.tgz"`.
+`"hyperneo-relay": "https://github.com/lsm/hyperneo-relay/releases/download/v0.3.8/hyperneo-relay-0.3.8.tgz"`.
 
 ```ts
 import { beginPair, replyPair, RelayListStore, connectNode } from "hyperneo-relay";
@@ -78,10 +78,14 @@ pinned Noise dependency to Wasm), `npm run build` and `npm test`.
   or is refused by every node, the SDK renews its own and asks the core for the
   peer's. It accepts one only if it matches the pair record and `peerKey`, then
   passes it to `savePeerCertificate`. The redeemer asks every 5 to 60 seconds
-  while a pair waits. The inviter asks only after it hears from the peer. Call
-  `networkReturned()` when the network comes back. `onRevoked` runs once if the
-  core refuses this endpoint as revoked, and the SDK then stops asking. Never show a certificate, or
-  the lack of one, as presence: it does not say whether the peer is online.
+  while a pair waits. The inviter asks only after it hears from the peer.
+  `onRevoked` runs once if the core refuses this endpoint as revoked, and the
+  SDK then stops asking. Never show a certificate, or the lack of one, as
+  presence: it does not say whether the peer is online.
+- Call `routes.networkReturned()` when the network comes back or the device
+  moves to another one. The SDK then dials lost nodes at once instead of after
+  5 seconds, and sends unacknowledged data again as each node routes the pair.
+  It does not close a connection that the system still reports as open.
 - `RelaySession(routes, { record, peerCertificate, savePeerCertificate,
   staticSeed, peer, pairSecret, onData, onRestart })` adds an active pair to
   `routes` and runs its encrypted session over every node that routes it.

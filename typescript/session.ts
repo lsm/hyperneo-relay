@@ -356,6 +356,11 @@ export class RelaySession {
     if (this.#live) this.#heartbeat(nodeId);
     else if (this.#attempt) this.#offer(nodeId);
     else this.#beatAt = 0;
+    // Data sent while no node could carry it gets no acknowledgement. The oldest goes again now,
+    // and its acknowledgement brings the rest, so a network that comes and goes costs one frame each time.
+    const [oldest] = this.#stream.unacknowledged.values();
+    if (oldest) oldest.missed = true;
+    this.#stream.misses = 0;
     this.#update();
   }
 

@@ -47,10 +47,17 @@ Pick the files in `journeys/` that match the change and follow them. All of them
 | `--raised-floor` | P's renewed certificate needs a newer revocation list than P holds | off |
 | `--stall-after` | The first node to get this many chunks then forwards nothing but stays connected | `0` (none) |
 | `--echoes` | One-byte round trips to time | `3` |
+| `--outage` | After the echoes, cut P off for this many ms, then call `networkReturned()` and time the next echo | none |
+| `--hang-dials` | While P is off, its dials get no answer instead of failing | off |
+| `--late-cut` | Call `networkReturned()` first, and cut P's connections this many ms later | none |
+| `--cut-bulk` | Also cut P off a third of the way into the transfer | off |
+| `--flaps` | Cut P off and restore it this many times, 200 ms each, then count its dials | `0` |
 
 A run ends with `PASS` and exit code 0, or `FAIL`, the problems and exit code 1.
 It fails when bytes are missing or out of order, a node or an end refuses
-something, or it takes over 60 seconds. The timings are printed, not judged.
+something, or it takes over 60 seconds. With `--outage`, `--late-cut` or
+`--flaps` it also fails when the next echo takes over 3 seconds. Other timings
+are printed, not judged.
 Runs can go side by side.
 
 - `tripMs` is an echo's round trip; `acknowledgedMs` is how long `send` took to return.

@@ -7,6 +7,8 @@ import type { RelayCoreClient } from "./requests.ts";
 import { RelayNodeSelection, twoWayUntil, windowSize, type Acknowledgement } from "./selection.ts";
 
 const resendAfter = 5_000;
+// After the network returns: how often a node may be dialed, and how long a dial from before may still take.
+const [redialAfter, staleDialFor] = [1_000, 2_000];
 const certificateEvery = 12 * 3_600_000;
 const moveBefore = 60;
 const pendingWindowEvery = 10_000;
@@ -105,6 +107,11 @@ export class RelayRoutes {
   readonly #options: Options;
   readonly #links = new Map<string, Link>();
   readonly #dialAt = new Map<string, number>();
+  readonly #dialedAt = new Map<string, number>();
+  /** The dials that have not finished. */
+  readonly #dials = new Map<string, AbortController>();
+  /** Nodes whose dial or connection began before the network returned. When it ends, the next one does not wait. */
+  readonly #stale = new Set<string>();
   readonly #pairs = new Map<string, PairState>();
   readonly #pending = new Map<string, Pending>();
   readonly #abort = new AbortController();
@@ -197,9 +204,20 @@ export class RelayRoutes {
     this.#wake();
   }
 
-  /** Call when the network returns. Pairs waiting for a peer's certificate then ask the core without the longer delays. */
+  /**
+   * Call when the network returns, or the device moves to another one. Nodes without a connection are dialed
+   * at once, and pairs waiting for a peer's certificate ask the core without the longer delays. A connection
+   * that is still open stays; if it then ends, its node is dialed again at once.
+   */
   networkReturned() {
     this.#askGap = 0;
+    for (const [id, dialedAt] of this.#dialedAt) {
+      const dial = this.#dials.get(id);
+      if (dial || this.#links.has(id)) this.#stale.add(id);
+      else this.#dialAt.set(id, dialedAt + redialAfter);
+      // A dial made on the old network may get no answer until its timeout.
+      if (dial) setTimeout(() => dial.abort(), staleDialFor).unref();
+    }
     this.#wake();
   }
 
@@ -512,21 +530,26 @@ export class RelayRoutes {
     const endpoint = this.#endpoint;
     const { signal } = this.#abort;
     this.#dialAt.set(id, Infinity);
+    this.#dialedAt.set(id, performance.now());
+    const dial = new AbortController();
+    this.#dials.set(id, dial);
     const plain = this.#early.has(id);
     for (const pair of this.#pairs.values()) pair.repeatAt.delete(id);
     try {
-      const { socket, nodeId, rest } = await connectNode(this.#store, node, endpoint, { open: this.#options.open, signal,
+      const { socket, nodeId, rest } = await connectNode(this.#store, node, endpoint, { open: this.#options.open,
+        signal: AbortSignal.any([signal, dial.signal]),
         early: (nodeId, socket) => { if (hex(nodeId) === id) this.#sendEarly(id, socket); } });
       if (signal.aborted || hex(nodeId) !== id) {
         socket.close();
         throw new Error("unknown_node");
       }
+      this.#dials.delete(id);
       const link: Link = { id: nodeId, signingKey: node.signingKey, socket, notAfter: expiryOf(endpoint.certificate),
         sendAt: 0, stalled: false };
       socket.addEventListener("message", event => this.#receive(link, event.data));
       socket.addEventListener("close", () => {
         this.#links.delete(id);
-        this.#dialAt.set(id, performance.now() + resendAfter);
+        this.#dialAt.set(id, this.#nextDial(id));
         this.#refusals.delete(id);
         for (const pair of this.#pairs.values()) pair.routes.delete(id);
         for (const { waits } of this.#pending.values()) waits.delete(id);
@@ -538,12 +561,20 @@ export class RelayRoutes {
       for (const data of rest) this.#receive(link, data);
     } catch (error) {
       const refused = error instanceof Error && error.message === "certificate_invalid";
+      this.#dials.delete(id);
+      // A stopped dial says nothing about the node.
+      if (dial.signal.aborted) this.#early.delete(id);
       // A dial that ended on early messages is repeated at once without them.
       const again = !refused && !plain && this.#early.has(id);
-      this.#dialAt.set(id, performance.now() + (again ? 0 : resendAfter));
-      if (endpoint === this.#endpoint) this.#refusals.set(id, refused);
+      this.#dialAt.set(id, again ? performance.now() : this.#nextDial(id));
+      if (!dial.signal.aborted && endpoint === this.#endpoint) this.#refusals.set(id, refused);
     }
     this.#wake();
+  }
+
+  /** When to dial a node again after its dial or connection ended. */
+  #nextDial(id: string) {
+    return this.#stale.delete(id) ? this.#dialedAt.get(id)! + redialAfter : performance.now() + resendAfter;
   }
 
   #deliver(link: Link, envelope: Uint8Array) {

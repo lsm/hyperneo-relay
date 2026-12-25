@@ -5,6 +5,7 @@
 //   {"op":"bulk","bytes":N,"window":W}      sends N bytes with at most W (plus a chunk) unacknowledged. Each chunk
 //                                           follows its number in 4 bytes, so no two messages are the same
 //   {"op":"receive","bytes":N}              answers once N more bytes of bulk data have arrived
+//   {"op":"network"}                        calls networkReturned(), even during another command. No answer
 import { createHash, createPrivateKey } from "node:crypto";
 import { createInterface } from "node:readline";
 import { RelayListStore, RelayRoutes, RelaySession } from "hyperneo-relay";
@@ -81,7 +82,8 @@ async function receive(count: number) {
 
 for (let line; !(line = await lines.next()).done;) {
   const { op, count, bytes, window } = JSON.parse(line.value);
-  answer(op === "echo" ? await echo(count) : op === "bulk" ? await bulk(bytes, window) : await receive(bytes));
+  if (op === "network") routes.networkReturned();
+  else void (op === "echo" ? echo(count) : op === "bulk" ? bulk(bytes, window) : receive(bytes)).then(answer);
 }
 session.close();
 routes.close();

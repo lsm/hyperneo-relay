@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { startRelay, type Side } from "./relay-nodes.ts";
 
@@ -17,6 +18,8 @@ const { values } = parseArgs({ options: {
   "node-delays": { type: "string", default: "0,0,0" }, "drop-every": { type: "string", default: "0" },
   "stale-lists": { type: "boolean", default: false }, "raised-floor": { type: "boolean", default: false },
   "stall-after": { type: "string", default: "0" },
+  outage: { type: "string" }, "hang-dials": { type: "boolean", default: false }, "late-cut": { type: "string" },
+  "cut-bulk": { type: "boolean", default: false }, flaps: { type: "string", default: "0" },
 } });
 const commands = (built: string): Record<string, string[]> => ({ ts: [process.execPath, `${built}/run/end.ts`],
   compiled: [`${built}/run/end-compiled`], swift: [`${built}/swift-build/release/SwiftEnd`] });
@@ -38,7 +41,7 @@ function start(side: Side) {
   child.stdin.on("error", () => {});
   child.once("exit", () => finish([`end ${side} stopped`]));
   write(relay.fixture(side));
-  return { child, directory, async ask(message: object) {
+  return { child, directory, tell: write, async ask(message: object) {
     write(message);
     const { value, done } = await answers.next();
     if (done) throw new Error(`end ${side} stopped`);
@@ -76,12 +79,66 @@ try {
   const { trips, acknowledged } = await ends.p.ask({ op: "echo", count: Number(values.echoes) });
   console.log(JSON.stringify({ step: "echo", count: trips.length, tripMs: spread(trips), acknowledgedMs: spread(acknowledged) }));
 
+  // P goes off the network and comes back. Its app calls networkReturned(), as it would on a path change.
+  const outage = Number(values.outage ?? 0), lateCut = values["late-cut"];
+  async function interrupt() {
+    // With --late-cut the app hears of the new network before the old connections end.
+    if (lateCut !== undefined) {
+      ends.p.tell({ op: "network" });
+      await sleep(Number(lateCut));
+    }
+    relay.cut("p", values["hang-dials"]);
+    return async () => {
+      await sleep(outage);
+      relay.restore("p");
+      if (lateCut === undefined) ends.p.tell({ op: "network" });
+      return performance.now();
+    };
+  }
+  if (values.outage !== undefined || lateCut !== undefined) {
+    const restore = await interrupt();
+    const answered = ends.p.ask({ op: "echo", count: 1 }).then(() => performance.now());
+    const back = await restore();
+    const ms = round(await answered - back);
+    console.log(JSON.stringify({ step: "recover", outageMs: outage, ms }));
+    if (ms > 3_000) problems.push(`took ${ms} ms to answer after the network returned`);
+  }
+
+  const flaps = Number(values.flaps);
+  if (flaps) {
+    const nodes = values["node-delays"].split(",").length, dialed = relay.dials.p, at = performance.now();
+    let answered: Promise<number> | undefined;
+    // Off and on five times a second, with the app calling networkReturned() at each change.
+    for (let i = 0; i < flaps; i++) {
+      relay.cut("p");
+      ends.p.tell({ op: "network" });
+      answered ??= ends.p.ask({ op: "echo", count: 1 }).then(() => performance.now());
+      await sleep(100);
+      relay.restore("p");
+      ends.p.tell({ op: "network" });
+      await sleep(100);
+    }
+    const back = performance.now();
+    const ms = Math.max(0, round(await answered! - back)), seconds = (performance.now() - at) / 1_000;
+    const dials = relay.dials.p - dialed;
+    console.log(JSON.stringify({ step: "flap", flaps, seconds: +seconds.toFixed(1), dials, ms }));
+    if (ms > 3_000) problems.push(`took ${ms} ms to answer after the network settled`);
+    if (dials > nodes * (Math.ceil(seconds) + 1)) problems.push(`dialed ${dials} times in ${seconds.toFixed(1)} s`);
+  }
+
   const before = { ...relay.sent[sender] }, at = performance.now();
   const arriving = ends[receiver].ask({ op: "receive", bytes: total }).then(result => ({ ...result, ms: performance.now() - at }));
-  const { stalls, stalledMs } = await ends[sender].ask({ op: "bulk", bytes: total, window: Number(values["window-mib"]) * 2 ** 20 });
+  const sending = ends[sender].ask({ op: "bulk", bytes: total, window: Number(values["window-mib"]) * 2 ** 20 });
+  let returnedAt: number | undefined;
+  if (values["cut-bulk"]) {
+    while (relay.sent[sender].large - before.large < total / chunkSize / 3) await sleep(5);
+    returnedAt = await (await interrupt())();
+  }
+  const { stalls, stalledMs } = await sending;
   const settledMs = performance.now() - at;
   const { ms, received, sha256 } = await arriving;
   const after = relay.sent[sender];
+  if (returnedAt) console.log(JSON.stringify({ step: "recover-bulk", outageMs: outage, restMs: round(at + ms - returnedAt) }));
   const chunks = Math.ceil(total / chunkSize);
   console.log(JSON.stringify({ step: "bulk", from: sender, bytes: total, ms: round(ms), lineRateMs: round(total * 8 / (mbit * 1_000)),
     acknowledgedMs: round(settledMs), chunks: Math.floor(total / chunkSize), chunksSent: after.large - before.large, lost: after.lost - before.lost,
