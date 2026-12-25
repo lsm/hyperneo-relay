@@ -388,6 +388,10 @@ public actor RelayPairSession {
         } else {
             beatAt = nil
         }
+        // Data sent while no node could carry it gets no acknowledgement. The oldest goes again now,
+        // and its acknowledgement brings the rest, so a network that comes and goes costs one frame each time.
+        if !stream.unacknowledged.isEmpty { stream.unacknowledged[0].missed = true }
+        stream.misses = 0
         update()
     }
 

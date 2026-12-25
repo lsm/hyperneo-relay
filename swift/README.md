@@ -9,7 +9,7 @@ offering the relay.
 Add the package with Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.7")
+.package(url: "https://github.com/lsm/hyperneo-relay.git", from: "0.3.8")
 ```
 
 and depend on the `RelaySDK` product. The Noise bridge ships as a prebuilt
@@ -110,10 +110,16 @@ by a removed core key or is refused by every node, the SDK renews its own and
 asks the core for the peer's. It accepts one only if it matches the pair record
 and the pinned `peerKey`, then passes it to `savePeerCertificate`. The redeemer
 asks every 5 to 60 seconds while a pair waits. The inviter asks only after it
-hears from the peer. Call `networkReturned()` when the network comes back.
+hears from the peer.
 `onRevoked` runs if the core refuses this endpoint as revoked, and the SDK then
 stops asking. Never show a certificate, or the lack of one, as presence: it does
 not say whether the peer is online.
+
+Call `networkReturned()` when the network comes back or the device moves to
+another one, such as from `NWPathMonitor`. The SDK then dials lost nodes at once
+instead of after 5 seconds, and sends unacknowledged data again as each node
+routes the pair. It does not close a connection that the system still reports as
+open.
 
 A new pair uses the same `RelayRoutes`. The inviter creates a `RelayInviter` as
 soon as the core issues the credential, before showing the QR. The redeemer

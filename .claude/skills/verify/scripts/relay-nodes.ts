@@ -124,6 +124,7 @@ export async function startRelay(shape: Shape) {
   const problems: string[] = [];
   /** Ends that are off the network, and whether their dials then get no answer rather than fail. */
   const offline = new Map<Side, boolean>();
+  const dials: Record<Side, number> = { e: 0, p: 0 };
   let stalls = 0;
   let lists = { nodes: Buffer.alloc(0), stale: Buffer.alloc(0), revocations: Buffer.alloc(0), oldRevocations: Buffer.alloc(0) };
 
@@ -140,9 +141,11 @@ export async function startRelay(shape: Shape) {
     server.on("upgrade", (request, socket: Duplex) => {
       const from: Side = request.url!.endsWith("?e") ? "e" : "p";
       sockets.set(socket, from);
+      dials[from]++;
       if (offline.has(from)) {
         socket.on("error", () => {});
-        return void (offline.get(from) || socket.destroy());
+        // An answer, because Apple's URL loader repeats a request by itself when the connection just drops.
+        return void (offline.get(from) || socket.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
       }
       const oneWay = (side: Side) => shape.delay[side] + nodeDelay / 2;
       const [up, down] = [line(), line()];
@@ -230,6 +233,8 @@ export async function startRelay(shape: Shape) {
 
   return {
     sent,
+    /** Connections each end has tried to open, over all nodes. */
+    dials,
     /** Every refusal, from a node or an end. A good run has none. */
     problems,
     /** Resolves once every node routes the pair for E. */

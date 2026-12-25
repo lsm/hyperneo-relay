@@ -5,6 +5,8 @@ private let resendAfter = Duration.seconds(5)
 private let certificateEvery = Duration.seconds(12 * 3_600)
 private let moveBefore: Int64 = 60
 private let certificateFrame = Data([3])
+// After the network returns: how often a node may be dialed, and how long a dial from before may still take.
+private let redialAfter = Duration.seconds(1), staleDialFor = Duration.seconds(2)
 private let askAfter = Duration.seconds(5), askAtMostAfter = Duration.seconds(60)
 private let pairsPerAsk = 32
 private let pendingWindowEvery = 10, pendingWindows = 50
@@ -141,6 +143,9 @@ public actor RelayRoutes {
     private(set) var certificate: Data
     private var links: [Data: Link] = [:], pairs: [Data: Pair] = [:], pending: [Data: Pending] = [:]
     private var dials: [Data: Task<Void, Never>] = [:], dialAt: [Data: ContinuousClock.Instant] = [:]
+    private var dialedAt: [Data: ContinuousClock.Instant] = [:]
+    /// Nodes whose dial or connection began before the network returned. When it ends, the next one does not wait.
+    private var stale: Set<Data> = []
     private var timer: Task<Void, any Error>?
     private var closed = false
     private let core: RelayCoreClient?, onRevoked: @Sendable () -> Void
@@ -264,10 +269,22 @@ public actor RelayRoutes {
         update()
     }
 
-    /// Call when the network returns. Pairs waiting for a peer's certificate then ask the core without the
-    /// longer delays.
+    /// Call when the network returns, or the device moves to another one. Nodes without a connection are
+    /// dialed at once, and pairs waiting for a peer's certificate ask the core without the longer delays. A
+    /// connection that is still open stays; if it then ends, its node is dialed again at once.
     public func networkReturned() {
         askGap = .zero
+        for (id, at) in dialedAt {
+            let dial = dials[id]
+            if dial != nil || links[id] != nil { stale.insert(id) } else { dialAt[id] = at + redialAfter }
+            // A dial made on the old network may get no answer until its timeout.
+            if let dial {
+                Task {
+                    try? await dialing.clock.sleep(for: staleDialFor)
+                    if dials[id] == dial { dial.cancel() }
+                }
+            }
+        }
         update()
     }
 
@@ -580,6 +597,7 @@ public actor RelayRoutes {
         var refused = false
         let plain = early.contains(node.id)
         for pair in pairs.values { pair.repeatAt[node.id] = nil }
+        dialedAt[node.id] = dialing.now()
         if let url = dialing.nodeURL(node) {
             do {
                 connection = try await RelaySocket.connect(to: url, store: store, certificate: certificate, signedBy: signer,
@@ -589,7 +607,10 @@ public actor RelayRoutes {
             } catch { refused = error as? RelayError == .rejected("certificate_invalid") }
         }
         dials[node.id] = nil
-        if connection == nil, certificate == self.certificate { refusals[node.id] = refused }
+        // A stopped dial says nothing about the node.
+        let stopped = connection == nil && Task.isCancelled
+        if stopped { early.remove(node.id) }
+        if connection == nil, !stopped, certificate == self.certificate { refusals[node.id] = refused }
         if let connection, connection.nodeID == node.id, !closed {
             let link = Link(node, connection.socket, notAfter: expiry(certificate))
             links[node.id] = link
@@ -603,8 +624,14 @@ public actor RelayRoutes {
         connection?.socket.close()
         // A dial that ended on early messages is repeated at once without them.
         let again = connection == nil && !refused && !plain && early.contains(node.id)
-        dialAt[node.id] = dialing.now() + (again ? .zero : resendAfter)
+        dialAt[node.id] = again ? dialing.now() : nextDial(node.id)
         update()
+    }
+
+    /// When to dial a node again after its dial or connection ended.
+    private func nextDial(_ id: Data) -> ContinuousClock.Instant {
+        if stale.remove(id) != nil, let at = dialedAt[id] { return at + redialAfter }
+        return dialing.now() + resendAfter
     }
 
     private func take(_ message: URLSessionWebSocketTask.Message, from link: Link) {

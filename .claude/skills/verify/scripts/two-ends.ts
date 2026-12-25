@@ -19,7 +19,7 @@ const { values } = parseArgs({ options: {
   "stale-lists": { type: "boolean", default: false }, "raised-floor": { type: "boolean", default: false },
   "stall-after": { type: "string", default: "0" },
   outage: { type: "string" }, "hang-dials": { type: "boolean", default: false }, "late-cut": { type: "string" },
-  "cut-bulk": { type: "boolean", default: false },
+  "cut-bulk": { type: "boolean", default: false }, flaps: { type: "string", default: "0" },
 } });
 const commands = (built: string): Record<string, string[]> => ({ ts: [process.execPath, `${built}/run/end.ts`],
   compiled: [`${built}/run/end-compiled`], swift: [`${built}/swift-build/release/SwiftEnd`] });
@@ -102,6 +102,28 @@ try {
     const ms = round(await answered - back);
     console.log(JSON.stringify({ step: "recover", outageMs: outage, ms }));
     if (ms > 3_000) problems.push(`took ${ms} ms to answer after the network returned`);
+  }
+
+  const flaps = Number(values.flaps);
+  if (flaps) {
+    const nodes = values["node-delays"].split(",").length, dialed = relay.dials.p, at = performance.now();
+    let answered: Promise<number> | undefined;
+    // Off and on five times a second, with the app calling networkReturned() at each change.
+    for (let i = 0; i < flaps; i++) {
+      relay.cut("p");
+      ends.p.tell({ op: "network" });
+      answered ??= ends.p.ask({ op: "echo", count: 1 }).then(() => performance.now());
+      await sleep(100);
+      relay.restore("p");
+      ends.p.tell({ op: "network" });
+      await sleep(100);
+    }
+    const back = performance.now();
+    const ms = Math.max(0, round(await answered! - back)), seconds = (performance.now() - at) / 1_000;
+    const dials = relay.dials.p - dialed;
+    console.log(JSON.stringify({ step: "flap", flaps, seconds: +seconds.toFixed(1), dials, ms }));
+    if (ms > 3_000) problems.push(`took ${ms} ms to answer after the network settled`);
+    if (dials > nodes * (Math.ceil(seconds) + 1)) problems.push(`dialed ${dials} times in ${seconds.toFixed(1)} s`);
   }
 
   const before = { ...relay.sent[sender] }, at = performance.now();
